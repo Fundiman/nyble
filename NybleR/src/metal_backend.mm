@@ -1311,6 +1311,9 @@ NyblerResult nybler_metal_create_compute_pipeline(
   id<MTLFunction> function = nil;
   id<MTLComputePipelineState> state = nil;
   NyblerMetalComputePipelineBox *box = nil;
+  NSUInteger threads_x = 1;
+  NSUInteger threads_y = 1;
+  NSUInteger threads_z = 1;
   size_t binding_count = 0;
   NyblerResult result = NYBLER_OK;
 
@@ -1384,7 +1387,10 @@ NyblerResult nybler_metal_create_compute_pipeline(
   }
   box.state = state;
   nybler_metal_workgroup_size(pipeline->module, pipeline->entry_point,
-    &box.threads_x, &box.threads_y, &box.threads_z);
+    &threads_x, &threads_y, &threads_z);
+  box.threads_x = threads_x;
+  box.threads_y = threads_y;
+  box.threads_z = threads_z;
   pipeline->backend = NYBLER_RETAIN_TO_VOID(box);
   result = NYBLER_OK;
 
