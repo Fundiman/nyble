@@ -131,7 +131,7 @@ jobs:
               NyblerGlfwWindow *wrapper = (NyblerGlfwWindow *)calloc(
                 1, sizeof(*wrapper));
               if (!wrapper) return NYBLER_ERROR_OUT_OF_MEMORY;
-              wrapper->window = CFBridgingRetain(window);
+              wrapper->window = (void *)CFBridgingRetain(window);
               *out_window = wrapper;
             }
             return NYBLER_OK;
