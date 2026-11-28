@@ -74,5 +74,14 @@ No MSVC, BoringSSL, WSL, or [Rust](# "An extremely bloated (at compile-time), ov
   Probably in a few months if not years.
 </details>
 
+<details>
+  <summary><b>3. macOS support?</b></summary>
+  <br>
+
+  Uhm, I **can't** really *guarantee* that — I'm <ins>broke</ins> and have <ins>no Mac</ins> `:(`
+  
+  Please someone **BUY ME A MAC**! *AS A GIFT!* SO I CAN <ins>DEVELOP NYBLE</ins> ON IT! ~~TOTALLY NOT FOR OTHER REASONS!~~
+</details>
+
 # Licensing
 This project is licensed under [MPL-2.0](https://www.mozilla.org/en-US/MPL/2.0), click [here for the repository's snapshot of the LICENSE](LICENSE).
