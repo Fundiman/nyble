@@ -1,6 +1,5 @@
+#include "backend_dispatch.h"
 #include "internal.h"
-#include "mesa_backend.h"
-#include "shader_bridge.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -72,6 +71,7 @@ NyblerResult nybler_device_create_buffer(
 ) {
   NyblerBuffer *buffer;
   uint64_t allocation_size;
+  NyblerResult result;
 
   if (!device || !descriptor || !out_buffer) return NYBLER_ERROR_INVALID_ARGUMENT;
   *out_buffer = NULL;
@@ -108,6 +108,13 @@ NyblerResult nybler_device_create_buffer(
   buffer->device = device;
   buffer->size = descriptor->size;
   buffer->usage = descriptor->usage;
+  result = nybler_backend_create_buffer(device, buffer);
+  if (result != NYBLER_OK) {
+    free(buffer->label);
+    free(buffer->data);
+    free(buffer);
+    return result;
+  }
   *out_buffer = buffer;
   return NYBLER_OK;
 }
@@ -123,7 +130,7 @@ NyblerResult nybler_buffer_write(
     return NYBLER_ERROR_INVALID_ARGUMENT;
   }
   if (size) memcpy(buffer->data + offset, data, size);
-  return NYBLER_OK;
+  return nybler_backend_write_buffer(buffer, offset, data, size);
 }
 
 NyblerResult nybler_buffer_read(
@@ -142,6 +149,7 @@ NyblerResult nybler_buffer_read(
 
 void nybler_buffer_release(NyblerBuffer *buffer) {
   if (!buffer) return;
+  nybler_backend_destroy_buffer(buffer);
   free(buffer->label);
   free(buffer->data);
   free(buffer);
@@ -179,8 +187,7 @@ NyblerResult nybler_device_create_texture(
     }
   }
   texture->device = device;
-  result = nybler_mesa_create_texture(
-    (NyblerMesaContext *)device->backend_context, texture);
+  result = nybler_backend_create_texture(device, texture);
   if (result != NYBLER_OK) {
     free(texture->label);
     free(texture);
@@ -192,7 +199,7 @@ NyblerResult nybler_device_create_texture(
 
 void nybler_texture_release(NyblerTexture *texture) {
   if (!texture) return;
-  nybler_mesa_destroy_texture(texture);
+  nybler_backend_destroy_texture(texture);
   free(texture->label);
   free(texture);
 }
@@ -203,6 +210,7 @@ NyblerResult nybler_device_create_sampler(
   NyblerSampler **out_sampler
 ) {
   NyblerSampler *sampler;
+  NyblerResult result;
 
   if (!device || !descriptor || !out_sampler) return NYBLER_ERROR_INVALID_ARGUMENT;
   *out_sampler = NULL;
@@ -235,12 +243,19 @@ NyblerResult nybler_device_create_sampler(
     }
   }
   sampler->device = device;
+  result = nybler_backend_create_sampler(device, sampler);
+  if (result != NYBLER_OK) {
+    free(sampler->label);
+    free(sampler);
+    return result;
+  }
   *out_sampler = sampler;
   return NYBLER_OK;
 }
 
 void nybler_sampler_release(NyblerSampler *sampler) {
   if (!sampler) return;
+  nybler_backend_destroy_sampler(sampler);
   free(sampler->label);
   free(sampler);
 }
@@ -251,6 +266,7 @@ NyblerResult nybler_device_create_bind_group_layout(
   NyblerBindGroupLayout **out_layout
 ) {
   NyblerBindGroupLayout *layout;
+  NyblerResult result;
   size_t i;
   size_t j;
 
@@ -297,12 +313,20 @@ NyblerResult nybler_device_create_bind_group_layout(
   }
   layout->device = device;
   layout->entry_count = descriptor->entry_count;
+  result = nybler_backend_create_bind_group_layout(device, layout);
+  if (result != NYBLER_OK) {
+    free(layout->label);
+    free(layout->entries);
+    free(layout);
+    return result;
+  }
   *out_layout = layout;
   return NYBLER_OK;
 }
 
 void nybler_bind_group_layout_release(NyblerBindGroupLayout *layout) {
   if (!layout) return;
+  nybler_backend_destroy_bind_group_layout(layout);
   free(layout->label);
   free(layout->entries);
   free(layout);
@@ -327,6 +351,7 @@ NyblerResult nybler_device_create_bind_group(
   NyblerBindGroup **out_group
 ) {
   NyblerBindGroup *group;
+  NyblerResult result;
   size_t i;
   uint64_t size;
 
@@ -393,89 +418,23 @@ NyblerResult nybler_device_create_bind_group(
   group->device = device;
   group->layout = descriptor->layout;
   group->entry_count = descriptor->entry_count;
+  result = nybler_backend_create_bind_group(device, group);
+  if (result != NYBLER_OK) {
+    free(group->label);
+    free(group->entries);
+    free(group);
+    return result;
+  }
   *out_group = group;
   return NYBLER_OK;
 }
 
 void nybler_bind_group_release(NyblerBindGroup *group) {
   if (!group) return;
+  nybler_backend_destroy_bind_group(group);
   free(group->label);
   free(group->entries);
   free(group);
-}
-
-/* Generate the GLSL ES 300 programs that the Mesa backend compiles. The
- * binding map comes from this pipeline's layout, so the generated code is a
- * translation of these exact modules and entry points, not a fixed program. */
-static NyblerResult nybler_pipeline_translate_glsl(NyblerRenderPipeline *pipeline) {
-  NyblerGlslBinding *bindings = NULL;
-  size_t binding_count = 0;
-  uint8_t *code = NULL;
-  size_t code_size = 0;
-  char *error = NULL;
-  NyblerResult result;
-  size_t i;
-
-  if (!pipeline->vertex_module->source || !pipeline->fragment_module->source) {
-    return NYBLER_ERROR_UNSUPPORTED;
-  }
-  if (pipeline->layout) {
-    binding_count = pipeline->layout->entry_count;
-    if (binding_count) {
-      bindings = (NyblerGlslBinding *)calloc(
-        binding_count, sizeof(*bindings));
-      if (!bindings) return NYBLER_ERROR_OUT_OF_MEMORY;
-      for (i = 0; i < binding_count; ++i) {
-        bindings[i].group = 0;
-        bindings[i].binding = pipeline->layout->entries[i].binding;
-        bindings[i].glsl_binding = pipeline->layout->entries[i].binding;
-        bindings[i].type = pipeline->layout->entries[i].binding_type;
-      }
-    }
-  }
-
-  result = nybler_tint_translate_glsl(
-    pipeline->vertex_module->source,
-    pipeline->vertex_module->source_size,
-    pipeline->vertex_entry_point,
-    NYBLER_GLSL_STAGE_VERTEX,
-    bindings,
-    binding_count,
-    &code,
-    &code_size,
-    &error
-  );
-  nybler_string_release(error);
-  error = NULL;
-  if (result != NYBLER_OK) goto fail;
-  pipeline->vertex_glsl = (char *)code;
-  pipeline->vertex_glsl_size = code_size;
-  code = NULL;
-
-  result = nybler_tint_translate_glsl(
-    pipeline->fragment_module->source,
-    pipeline->fragment_module->source_size,
-    pipeline->fragment_entry_point,
-    NYBLER_GLSL_STAGE_FRAGMENT,
-    bindings,
-    binding_count,
-    &code,
-    &code_size,
-    &error
-  );
-  nybler_string_release(error);
-  if (result != NYBLER_OK) goto fail;
-  pipeline->fragment_glsl = (char *)code;
-  pipeline->fragment_glsl_size = code_size;
-  code = NULL;
-
-  free(bindings);
-  return NYBLER_OK;
-
-fail:
-  nybler_shader_code_release(code);
-  free(bindings);
-  return result;
 }
 
 NyblerResult nybler_device_create_render_pipeline(
@@ -565,15 +524,7 @@ NyblerResult nybler_device_create_render_pipeline(
   pipeline->target_count = descriptor->target_count;
   pipeline->topology = descriptor->topology;
   pipeline->layout = descriptor->layout;
-  if (device->backend == NYBLER_BACKEND_MESA_GL && device->backend_context) {
-    result = nybler_pipeline_translate_glsl(pipeline);
-    if (result != NYBLER_OK) {
-      nybler_render_pipeline_release(pipeline);
-      return result;
-    }
-  }
-  result = nybler_mesa_create_pipeline(
-    (NyblerMesaContext *)device->backend_context, pipeline);
+  result = nybler_backend_create_pipeline(device, pipeline);
   if (result != NYBLER_OK) {
     nybler_render_pipeline_release(pipeline);
     return result;
@@ -584,7 +535,7 @@ NyblerResult nybler_device_create_render_pipeline(
 
 void nybler_render_pipeline_release(NyblerRenderPipeline *pipeline) {
   if (!pipeline) return;
-  nybler_mesa_destroy_pipeline(pipeline);
+  nybler_backend_destroy_pipeline(pipeline);
   free(pipeline->vertex_glsl);
   free(pipeline->fragment_glsl);
   free(pipeline->label);
@@ -933,14 +884,7 @@ NyblerResult nybler_queue_submit(
     }
   }
 
-  result = NYBLER_OK;
-  if (queue->device->backend_context) {
-    result = nybler_mesa_execute(
-      (NyblerMesaContext *)queue->device->backend_context,
-      command_count,
-      commands
-    );
-  }
+  result = nybler_backend_execute(queue->device, command_count, commands);
 
   /* Commands are validated and consumed here. */
   for (i = 0; i < command_count; ++i) {

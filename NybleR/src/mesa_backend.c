@@ -122,6 +122,10 @@ typedef NyblerEGLBoolean(NYBLER_APIENTRY *NyblerEGLDestroyContextFn)(
   NyblerEGLDisplay display,
   NyblerEGLContext context
 );
+typedef NyblerEGLBoolean(NYBLER_APIENTRY *NyblerEGLSwapBuffersFn)(
+  NyblerEGLDisplay display,
+  NyblerEGLSurface surface
+);
 
 typedef NyblerGLuint(NYBLER_APIENTRY *NyblerGLGenFramebuffersFn)(
   NyblerGLsizei count,
@@ -309,6 +313,9 @@ struct NyblerMesaContext {
   NyblerEGLContext context;
   NyblerEGLSurface surface;
   int ready;
+  int windowed;
+  int owns_surface;
+  int owns_display;
 
   NyblerEGLInitializeFn egl_initialize;
   NyblerEGLTerminateFn egl_terminate;
@@ -320,6 +327,7 @@ struct NyblerMesaContext {
   NyblerEGLMakeCurrentFn egl_make_current;
   NyblerEGLDestroySurfaceFn egl_destroy_surface;
   NyblerEGLDestroyContextFn egl_destroy_context;
+  NyblerEGLSwapBuffersFn egl_swap_buffers;
 
   NyblerGLGenFramebuffersFn gl_gen_framebuffers;
   NyblerGLBindFramebufferFn gl_bind_framebuffer;
@@ -409,6 +417,7 @@ typedef struct NyblerMesaPipeline {
 #define NyblerEGLeglMakeCurrentFn NyblerEGLMakeCurrentFn
 #define NyblerEGLeglDestroySurfaceFn NyblerEGLDestroySurfaceFn
 #define NyblerEGLeglDestroyContextFn NyblerEGLDestroyContextFn
+#define NyblerEGLeglSwapBuffersFn NyblerEGLSwapBuffersFn
 
 #define NyblerGLglGenFramebuffersFn NyblerGLGenFramebuffersFn
 #define NyblerGLglBindFramebufferFn NyblerGLBindFramebufferFn
@@ -468,7 +477,7 @@ typedef struct NyblerMesaPipeline {
     if (!(context)->field) goto fail; \
   } while (0)
 
-NyblerResult nybler_mesa_init(NyblerMesaContext **out_context) {
+static NyblerResult nybler_mesa_load_entries(NyblerMesaContext *context) {
   static const char *const egl_names[] = {
 #if defined(_WIN32)
     "libEGL.dll", "EGL.dll",
@@ -485,35 +494,6 @@ NyblerResult nybler_mesa_init(NyblerMesaContext **out_context) {
 #endif
     NULL
   };
-  NyblerEGLint config_count = 0;
-  NyblerEGLConfig config = NULL;
-  NyblerEGLDisplay display = NULL;
-  const NyblerEGLint config_attributes[] = {
-    NYBLER_EGL_SURFACE_TYPE, NYBLER_EGL_PBUFFER_BIT,
-    NYBLER_EGL_RENDERABLE_TYPE, NYBLER_EGL_OPENGL_ES3_BIT,
-    NYBLER_EGL_RED_SIZE, 8,
-    NYBLER_EGL_GREEN_SIZE, 8,
-    NYBLER_EGL_BLUE_SIZE, 8,
-    NYBLER_EGL_ALPHA_SIZE, 8,
-    NYBLER_EGL_NONE
-  };
-  const NyblerEGLint context_attributes[] = {
-    NYBLER_EGL_CONTEXT_CLIENT_VERSION, 3,
-    NYBLER_EGL_NONE
-  };
-  const NyblerEGLint surface_attributes[] = {
-    NYBLER_EGL_WIDTH, 1,
-    NYBLER_EGL_HEIGHT, 1,
-    NYBLER_EGL_NONE
-  };
-  NyblerEGLGetPlatformDisplayFn get_platform_display = NULL;
-  NyblerMesaContext *context;
-
-  if (!out_context) return NYBLER_ERROR_INVALID_ARGUMENT;
-  *out_context = NULL;
-
-  context = (NyblerMesaContext *)calloc(1, sizeof(*context));
-  if (!context) return NYBLER_ERROR_OUT_OF_MEMORY;
 
   context->egl_library = nybler_load_library(egl_names);
   context->gles_library = nybler_load_library(gles_names);
@@ -529,6 +509,7 @@ NyblerResult nybler_mesa_init(NyblerMesaContext **out_context) {
   NYBLER_LOAD_EGL(context, egl_make_current, eglMakeCurrent);
   NYBLER_LOAD_EGL(context, egl_destroy_surface, eglDestroySurface);
   NYBLER_LOAD_EGL(context, egl_destroy_context, eglDestroyContext);
+  NYBLER_LOAD_EGL(context, egl_swap_buffers, eglSwapBuffers);
 
   NYBLER_LOAD_GLES(context, gl_gen_framebuffers, glGenFramebuffers);
   NYBLER_LOAD_GLES(context, gl_bind_framebuffer, glBindFramebuffer);
@@ -573,6 +554,50 @@ NyblerResult nybler_mesa_init(NyblerMesaContext **out_context) {
   NYBLER_LOAD_GLES(context, gl_get_uniform_block_index, glGetUniformBlockIndex);
   NYBLER_LOAD_GLES(context, gl_uniform_block_binding, glUniformBlockBinding);
   NYBLER_LOAD_GLES(context, gl_bind_buffer_base, glBindBufferBase);
+
+  return NYBLER_OK;
+
+fail:
+  return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+}
+
+NyblerResult nybler_mesa_init(NyblerMesaContext **out_context) {
+  NyblerEGLint config_count = 0;
+  NyblerEGLConfig config = NULL;
+  NyblerEGLDisplay display = NULL;
+  const NyblerEGLint config_attributes[] = {
+    NYBLER_EGL_SURFACE_TYPE, NYBLER_EGL_PBUFFER_BIT,
+    NYBLER_EGL_RENDERABLE_TYPE, NYBLER_EGL_OPENGL_ES3_BIT,
+    NYBLER_EGL_RED_SIZE, 8,
+    NYBLER_EGL_GREEN_SIZE, 8,
+    NYBLER_EGL_BLUE_SIZE, 8,
+    NYBLER_EGL_ALPHA_SIZE, 8,
+    NYBLER_EGL_NONE
+  };
+  const NyblerEGLint context_attributes[] = {
+    NYBLER_EGL_CONTEXT_CLIENT_VERSION, 3,
+    NYBLER_EGL_NONE
+  };
+  const NyblerEGLint surface_attributes[] = {
+    NYBLER_EGL_WIDTH, 1,
+    NYBLER_EGL_HEIGHT, 1,
+    NYBLER_EGL_NONE
+  };
+  NyblerEGLGetPlatformDisplayFn get_platform_display = NULL;
+  NyblerMesaContext *context;
+  NyblerResult result;
+
+  if (!out_context) return NYBLER_ERROR_INVALID_ARGUMENT;
+  *out_context = NULL;
+
+  context = (NyblerMesaContext *)calloc(1, sizeof(*context));
+  if (!context) return NYBLER_ERROR_OUT_OF_MEMORY;
+
+  /* The offscreen display and pbuffer surface are owned by this backend. */
+  context->owns_display = 1;
+  context->owns_surface = 1;
+  result = nybler_mesa_load_entries(context);
+  if (result != NYBLER_OK) goto fail;
 
   get_platform_display = (NyblerEGLGetPlatformDisplayFn)
     nybler_load_symbol(
@@ -624,13 +649,14 @@ fail:
     if (context->egl_make_current && context->display) {
       context->egl_make_current(context->display, NULL, NULL, NULL);
     }
-    if (context->egl_destroy_surface && context->display && context->surface) {
+    if (context->egl_destroy_surface && context->display && context->surface &&
+        context->owns_surface) {
       context->egl_destroy_surface(context->display, context->surface);
     }
     if (context->egl_destroy_context && context->display && context->context) {
       context->egl_destroy_context(context->display, context->context);
     }
-    if (context->egl_terminate && context->display) {
+    if (context->egl_terminate && context->display && context->owns_display) {
       context->egl_terminate(context->display);
     }
     nybler_unload_library(context->gles_library);
@@ -646,18 +672,124 @@ void nybler_mesa_destroy(NyblerMesaContext *context) {
   if (context->egl_make_current && context->display) {
     context->egl_make_current(context->display, NULL, NULL, NULL);
   }
-  if (context->egl_destroy_surface && context->display && context->surface) {
+  if (context->egl_destroy_surface && context->display && context->surface &&
+      context->owns_surface) {
     context->egl_destroy_surface(context->display, context->surface);
   }
   if (context->egl_destroy_context && context->display && context->context) {
     context->egl_destroy_context(context->display, context->context);
   }
-  if (context->egl_terminate && context->display) {
+  if (context->egl_terminate && context->display && context->owns_display) {
     context->egl_terminate(context->display);
   }
   nybler_unload_library(context->gles_library);
   nybler_unload_library(context->egl_library);
   free(context);
+}
+
+NyblerResult nybler_mesa_init_windowed(
+  void *display,
+  void *config,
+  void *surface,
+  NyblerMesaContext **out_context
+) {
+  const NyblerEGLint context_attributes[] = {
+    NYBLER_EGL_CONTEXT_CLIENT_VERSION, 3,
+    NYBLER_EGL_NONE
+  };
+  NyblerMesaContext *context;
+  NyblerResult result;
+
+  if (!out_context || !display || !config || !surface) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  *out_context = NULL;
+
+  context = (NyblerMesaContext *)calloc(1, sizeof(*context));
+  if (!context) return NYBLER_ERROR_OUT_OF_MEMORY;
+
+  /* GLFW owns the display and surface; this backend only borrows them. */
+  context->display = (NyblerEGLDisplay)display;
+  context->surface = (NyblerEGLSurface)surface;
+  context->windowed = 1;
+  context->owns_display = 0;
+  context->owns_surface = 0;
+
+  result = nybler_mesa_load_entries(context);
+  if (result != NYBLER_OK) goto fail;
+
+  /* GLFW has already initialized this display. Calling eglInitialize again is
+   * safe; if it reports failure, eglMakeCurrent below is the real test. */
+  (void)context->egl_initialize(context->display, NULL, NULL);
+
+  context->context = context->egl_create_context(
+    context->display, (NyblerEGLConfig)config, NULL, context_attributes);
+  if (!context->context) goto fail;
+
+  if (!context->egl_make_current(
+        context->display,
+        context->surface,
+        context->surface,
+        context->context)) {
+    goto fail;
+  }
+
+  context->ready = 1;
+  *out_context = context;
+  return NYBLER_OK;
+
+fail:
+  if (context) {
+    if (context->egl_make_current && context->display) {
+      context->egl_make_current(context->display, NULL, NULL, NULL);
+    }
+    if (context->egl_destroy_surface && context->display && context->surface &&
+        context->owns_surface) {
+      context->egl_destroy_surface(context->display, context->surface);
+    }
+    if (context->egl_destroy_context && context->display && context->context) {
+      context->egl_destroy_context(context->display, context->context);
+    }
+    if (context->egl_terminate && context->display && context->owns_display) {
+      context->egl_terminate(context->display);
+    }
+    nybler_unload_library(context->gles_library);
+    nybler_unload_library(context->egl_library);
+    free(context);
+  }
+  return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+}
+
+NyblerResult nybler_mesa_create_surface_texture(
+  NyblerMesaContext *context,
+  NyblerTexture *texture
+) {
+  NyblerMesaTexture *state;
+
+  if (!texture) return NYBLER_ERROR_INVALID_ARGUMENT;
+  if (!context || !context->ready) return NYBLER_OK;
+
+  state = (NyblerMesaTexture *)calloc(1, sizeof(*state));
+  if (!state) return NYBLER_ERROR_OUT_OF_MEMORY;
+
+  /* Framebuffer 0 and texture 0 make the existing execute path draw straight
+   * into GLFW's current EGL surface. Neither handle is owned by this state. */
+  state->framebuffer = 0;
+  state->texture = 0;
+  state->width = (NyblerGLint)texture->descriptor.size.width;
+  state->height = (NyblerGLint)texture->descriptor.size.height;
+  texture->backend = state;
+  return NYBLER_OK;
+}
+
+NyblerResult nybler_mesa_present(NyblerMesaContext *context) {
+  if (!context || !context->ready || !context->egl_swap_buffers ||
+      !context->display || !context->surface) {
+    return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+  }
+  return context->egl_swap_buffers(context->display, context->surface)
+    ? NYBLER_OK
+    : NYBLER_ERROR_BACKEND_UNAVAILABLE;
 }
 
 static int nybler_mesa_make_current(NyblerMesaContext *context) {
@@ -755,8 +887,12 @@ void nybler_mesa_destroy_texture(NyblerTexture *texture) {
   context = nybler_texture_context(texture);
   state = (NyblerMesaTexture *)texture->backend;
   if (context && nybler_mesa_make_current(context)) {
-    context->gl_delete_framebuffers(1, &state->framebuffer);
-    context->gl_delete_textures(1, &state->texture);
+    if (state->framebuffer) {
+      context->gl_delete_framebuffers(1, &state->framebuffer);
+    }
+    if (state->texture) {
+      context->gl_delete_textures(1, &state->texture);
+    }
   }
   free(state);
   texture->backend = NULL;

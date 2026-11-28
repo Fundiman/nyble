@@ -1,8 +1,10 @@
 name: nybler-macos
 
-# macOS toolchain gate for the real NybleR Metal backend. This runs before the
-# backend is implemented so an Apple runner is proven to have the Objective-C++
-# toolchain and Metal frameworks needed by src/metal_backend.mm.
+# macOS gate for the real NybleR Metal backend. The harness below compiles
+# src/metal_backend.mm as Objective-C++ and runs the public present smoke with
+# a tiny AppKit window shim in place of GLFW. Mesa, Vulkan, and Tint are stubbed
+# out; the Metal backend, dispatch, resources, surface, and instance code are
+# the real sources.
 
 on:
   workflow_dispatch:
@@ -12,15 +14,19 @@ on:
       - "NybleR/src/**"
       - "NybleR/include/**"
       - "NybleR/tests/**"
+      - "NybleR/Makefile"
+      - "NybleR/CMakeLists.txt"
   pull_request:
     paths:
       - ".github/workflows/nybler-macos.yml"
       - "NybleR/src/**"
       - "NybleR/include/**"
       - "NybleR/tests/**"
+      - "NybleR/Makefile"
+      - "NybleR/CMakeLists.txt"
 
 jobs:
-  metal-toolchain:
+  metal-present-smoke:
     runs-on: macos-latest
     timeout-minutes: 20
 
@@ -62,3 +68,223 @@ jobs:
             -o nybler_metal_probe \
             -framework Cocoa -framework Metal -framework QuartzCore
           ./nybler_metal_probe
+
+      - name: Compile and run real Metal present smoke
+        working-directory: NybleR
+        run: |
+          set -euo pipefail
+          mkdir -p build/metal-ci
+
+          cat > build/metal-ci/metal_harness.mm <<'EOF'
+          @import CoreFoundation;
+          @import Cocoa;
+
+          #include "backend_dispatch.h"
+          #include "glfw_window.h"
+          #include "internal.h"
+          #include "mesa_backend.h"
+          #include "shader_bridge.h"
+          #include "vulkan_backend.h"
+
+          #include <cstdlib>
+          #include <cstring>
+
+          /* A minimal replacement for the private GLFW bridge. It gives the
+           * Metal backend an AppKit NSWindow with a layer-backed content view,
+           * which is all nybler_metal_init() needs. */
+          struct NyblerGlfwWindow {
+            void *window;
+          };
+
+          #define NYBLER_STUB_RESULT(name, params) \
+            extern "C" NyblerResult name params { \
+              return NYBLER_ERROR_BACKEND_UNAVAILABLE; \
+            }
+          #define NYBLER_STUB_VOID(name, params) \
+            extern "C" void name params {}
+
+          extern "C" NyblerResult nybler_glfw_create(
+            uint32_t width,
+            uint32_t height,
+            const char *title,
+            int api,
+            NyblerGlfwWindow **out_window
+          ) {
+            (void)api;
+            if (!out_window) return NYBLER_ERROR_INVALID_ARGUMENT;
+            *out_window = NULL;
+            @autoreleasepool {
+              NSRect rect = NSMakeRect(
+                0.0, 0.0, (CGFloat)width, (CGFloat)height);
+              NSWindow *window = [[NSWindow alloc]
+                initWithContentRect:rect
+                styleMask:NSWindowStyleMaskBorderless
+                backing:NSBackingStoreBuffered
+                defer:NO];
+              if (!window) return NYBLER_ERROR_OUT_OF_MEMORY;
+              [window setTitle:[NSString stringWithUTF8String:
+                title ? title : "NybleR"]];
+              [window makeKeyAndOrderFront:nil];
+              [window orderFrontRegardless];
+              [window display];
+
+              NyblerGlfwWindow *wrapper = (NyblerGlfwWindow *)calloc(
+                1, sizeof(*wrapper));
+              if (!wrapper) return NYBLER_ERROR_OUT_OF_MEMORY;
+              wrapper->window = CFBridgingRetain(window);
+              *out_window = wrapper;
+            }
+            return NYBLER_OK;
+          }
+
+          extern "C" void nybler_glfw_destroy(NyblerGlfwWindow *window) {
+            if (!window) return;
+            if (window->window) CFBridgingRelease(window->window);
+            free(window);
+          }
+
+          extern "C" void nybler_glfw_poll_events(NyblerGlfwWindow *window) {
+            (void)window;
+          }
+
+          extern "C" int nybler_glfw_should_close(NyblerGlfwWindow *window) {
+            (void)window;
+            return 0;
+          }
+
+          extern "C" void nybler_glfw_get_size(
+            NyblerGlfwWindow *window, uint32_t *width, uint32_t *height
+          ) {
+            if (!width || !height) return;
+            if (!window || !window->window) {
+              *width = 0;
+              *height = 0;
+              return;
+            }
+            NSWindow *native = (__bridge NSWindow *)window->window;
+            NSRect bounds = [[native contentView] bounds];
+            *width = bounds.size.width > 0 ? (uint32_t)bounds.size.width : 0;
+            *height = bounds.size.height > 0 ? (uint32_t)bounds.size.height : 0;
+          }
+
+          extern "C" void *nybler_glfw_native_window(
+            NyblerGlfwWindow *window, int *kind
+          ) {
+            if (kind) *kind = NYBLER_GLFW_NATIVE_COCOA;
+            return window ? window->window : NULL;
+          }
+
+          NYBLER_STUB_RESULT(nybler_glfw_get_egl,
+            (NyblerGlfwWindow *, void **, void **, void **))
+          NYBLER_STUB_RESULT(nybler_glfw_create_vulkan_surface,
+            (NyblerGlfwWindow *, void *, uint64_t *))
+          extern "C" int nybler_glfw_available(void) { return 1; }
+
+          /* Vulkan and Mesa are not built by this focused Metal job. */
+          NYBLER_STUB_RESULT(nybler_vulkan_init,
+            (NyblerDevice *, NyblerSurface *, NyblerVulkanContext **))
+          NYBLER_STUB_VOID(nybler_vulkan_destroy, (NyblerDevice *))
+          extern "C" int nybler_vulkan_available(void) { return 0; }
+          NYBLER_STUB_RESULT(nybler_vulkan_create_buffer,
+            (NyblerDevice *, NyblerBuffer *))
+          NYBLER_STUB_VOID(nybler_vulkan_destroy_buffer, (NyblerBuffer *))
+          NYBLER_STUB_RESULT(nybler_vulkan_write_buffer,
+            (NyblerBuffer *, uint64_t, const void *, size_t))
+          NYBLER_STUB_RESULT(nybler_vulkan_create_texture,
+            (NyblerDevice *, NyblerTexture *))
+          NYBLER_STUB_VOID(nybler_vulkan_destroy_texture, (NyblerTexture *))
+          NYBLER_STUB_RESULT(nybler_vulkan_create_sampler,
+            (NyblerDevice *, NyblerSampler *))
+          NYBLER_STUB_VOID(nybler_vulkan_destroy_sampler, (NyblerSampler *))
+          NYBLER_STUB_RESULT(nybler_vulkan_create_bind_group_layout,
+            (NyblerDevice *, NyblerBindGroupLayout *))
+          NYBLER_STUB_VOID(nybler_vulkan_destroy_bind_group_layout,
+            (NyblerBindGroupLayout *))
+          NYBLER_STUB_RESULT(nybler_vulkan_create_bind_group,
+            (NyblerDevice *, NyblerBindGroup *))
+          NYBLER_STUB_VOID(nybler_vulkan_destroy_bind_group, (NyblerBindGroup *))
+          NYBLER_STUB_RESULT(nybler_vulkan_create_pipeline,
+            (NyblerDevice *, NyblerRenderPipeline *))
+          NYBLER_STUB_VOID(nybler_vulkan_destroy_pipeline,
+            (NyblerRenderPipeline *))
+          NYBLER_STUB_RESULT(nybler_vulkan_execute,
+            (NyblerDevice *, size_t, NyblerCommandBuffer *const *))
+          NYBLER_STUB_RESULT(nybler_vulkan_surface_current_texture,
+            (NyblerSurface *, NyblerTexture **))
+          NYBLER_STUB_RESULT(nybler_vulkan_surface_present, (NyblerSurface *))
+          NYBLER_STUB_RESULT(nybler_vulkan_surface_resize,
+            (NyblerSurface *, uint32_t, uint32_t))
+
+          NYBLER_STUB_RESULT(nybler_mesa_init, (NyblerMesaContext **))
+          NYBLER_STUB_RESULT(nybler_mesa_init_windowed,
+            (void *, void *, void *, NyblerMesaContext **))
+          NYBLER_STUB_VOID(nybler_mesa_destroy, (NyblerMesaContext *))
+          NYBLER_STUB_RESULT(nybler_mesa_create_surface_texture,
+            (NyblerMesaContext *, NyblerTexture *))
+          NYBLER_STUB_RESULT(nybler_mesa_present, (NyblerMesaContext *))
+          NYBLER_STUB_RESULT(nybler_mesa_create_texture,
+            (NyblerMesaContext *, NyblerTexture *))
+          NYBLER_STUB_VOID(nybler_mesa_destroy_texture, (NyblerTexture *))
+          NYBLER_STUB_RESULT(nybler_mesa_create_pipeline,
+            (NyblerMesaContext *, NyblerRenderPipeline *))
+          NYBLER_STUB_VOID(nybler_mesa_destroy_pipeline,
+            (NyblerRenderPipeline *))
+          NYBLER_STUB_RESULT(nybler_mesa_execute,
+            (NyblerMesaContext *, size_t, NyblerCommandBuffer *const *))
+
+          /* This smoke has no pipelines, so MSL translation is never called.
+           * The symbol is still needed because the Metal backend links it. */
+          extern "C" NyblerResult nybler_tint_compile(
+            NyblerShaderFormat,
+            const void *,
+            size_t,
+            NyblerShaderFormat,
+            uint8_t **out_code,
+            size_t *out_code_size,
+            char **out_error
+          ) {
+            if (out_code) *out_code = NULL;
+            if (out_code_size) *out_code_size = 0;
+            if (out_error) *out_error = NULL;
+            return NYBLER_ERROR_UNSUPPORTED;
+          }
+
+          NYBLER_STUB_RESULT(nybler_tint_translate_glsl,
+            (const void *, size_t, const char *, NyblerGlslStage,
+             const NyblerGlslBinding *, size_t, uint8_t **, size_t *, char **))
+          NYBLER_STUB_RESULT(nybler_tint_translate_msl,
+            (const void *, size_t, const char *, const NyblerShaderBinding *,
+             size_t, uint8_t **, size_t *, char **))
+
+          extern "C" void nybler_string_release(char *value) { free(value); }
+          EOF
+
+          clang -std=c11 -Iinclude -Isrc -c src/instance.c \
+            -o build/metal-ci/instance.o
+          clang -std=c11 -Iinclude -Isrc -c src/resources.c \
+            -o build/metal-ci/resources.o
+          clang -std=c11 -Iinclude -Isrc -c src/surface.c \
+            -o build/metal-ci/surface.o
+          clang -std=c11 -Iinclude -Isrc -c src/backend_dispatch.c \
+            -o build/metal-ci/backend_dispatch.o
+          clang++ -std=c++17 -fobjc-arc -fmodules -Iinclude -Isrc \
+            -c src/metal_backend.mm -o build/metal-ci/metal_backend.o
+          clang++ -std=c++17 -fobjc-arc -fmodules -Iinclude -Isrc \
+            -c build/metal-ci/metal_harness.mm -o build/metal-ci/metal_harness.o
+          clang -std=c11 -Iinclude -c tests/present_smoke.c \
+            -o build/metal-ci/present_smoke.o
+
+          clang++ -o build/metal-ci/present-smoke \
+            build/metal-ci/present_smoke.o \
+            build/metal-ci/instance.o \
+            build/metal-ci/resources.o \
+            build/metal-ci/surface.o \
+            build/metal-ci/backend_dispatch.o \
+            build/metal-ci/metal_backend.o \
+            build/metal-ci/metal_harness.o \
+            -framework Cocoa -framework Metal -framework QuartzCore
+
+          ./build/metal-ci/present-smoke | tee build/metal-ci/present.log
+          # The harness forces the Apple path by stubbing Vulkan and Mesa. AUTO
+          # must therefore land on the real Metal backend (enum value 4).
+          grep -q 'present smoke: backend 4' build/metal-ci/present.log

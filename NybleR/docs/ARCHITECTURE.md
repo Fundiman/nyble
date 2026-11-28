@@ -17,9 +17,13 @@ NybleR painter: colored quads + Trex glyph atlas
     ↓
 NybleR WebGPU-style native API
     ↓
-Tint: WGSL → SPIR-V / GLSL
+Tint: WGSL → SPIR-V / GLSL / MSL
     ↓
-Mesa: llvmpipe / lavapipe / hardware driver
+private backend dispatch
+    ↓
+Vulkan | Metal | Mesa EGL/OpenGL | CPU software
+    ↓
+windowed surface (private GLFW) | offscreen readback
 ```
 
 ## Public API
@@ -42,10 +46,11 @@ The API is WebGPU-shaped for rendering and DOM-shaped for platform work:
 - Trex-backed NyFont (glyph atlas, sampler, bind group, text pipeline)
 - command encoders and pass encoders
 - texture-to-buffer copy views and buffer readback
-- queue submission and texture readback (no windowed present path yet)
+- windowed surfaces and presentation through a private GLFW bridge
+- queue submission, texture readback, and surface present
 
 `nybler.hpp` stays a thin, header-only layer over that C ABI. GPU objects keep
-WebGPU names (`Buffer`, `Texture`, `CommandEncoder`, `CommandBuffer`); painting
+WebGPU names (`Buffer`, `Texture`, `Surface`, `CommandEncoder`, `CommandBuffer`); painting
 uses NybleR's Ny-prefixed names (`NyCanvas`, `NyPicture`, `NyFont`, `NyPaint`)
 rather than verbatim Skia names, plus `NyColor`, `NyRect`, `NyViewport`,
 `NyExtent3D`, `NyOrigin3D`, and `NyPictureItem` value aliases. Owned wrappers
@@ -95,15 +100,41 @@ command encoder, and command buffers are consumed by `nybler_queue_submit()`.
 Command buffers record validated render-pass and texture-copy commands;
 submission executes them through the selected backend before consuming them.
 
-`src/mesa_backend.c` is the local Mesa GL implementation. It resolves EGL and
+`src/backend_dispatch.c` is the private backend boundary. `src/resources.c` and
+`src/instance.c` call it instead of depending on Mesa, Vulkan, Metal, or GLFW.
+Headless devices use the offscreen Mesa path; with `AUTO`, a headless device
+falls back to the CPU software path when Mesa cannot initialize, while an
+explicit Mesa GL request reports `NYBLER_ERROR_BACKEND_UNAVAILABLE`.
+
+`src/surface.c` implements the additive windowed surface API. `AUTO`
+non-headless devices defer selection to `nybler_device_create_surface()`: Apple
+prefers Metal, then Vulkan through MoltenVK; other platforms prefer Vulkan.
+Mesa EGL/OpenGL is the compatibility fallback and the CPU texture path is the
+last resort. Explicit backend requests are honored without silent substitution.
+
+`src/glfw_window.c` is a private, runtime-loaded GLFW 3.5.1 bridge (pinned to
+`d9d6f0f1f967807ffade6598ea9a631ebaf37a56`). It supplies windows, native handles,
+EGL surfaces for Mesa, and `VkSurfaceKHR` for Vulkan. No GLFW type or symbol is
+exposed by `include/nybler`, and the stable `nybler_*` ABI does not link GLFW.
+
+`src/vulkan_backend.c` is a real Vulkan backend. It dynamically loads the
+Vulkan loader, creates an instance/device, uses GLFW for the surface, builds a
+swapchain, allocates backend resources, translates WebGPU-style commands, and
+presents with `vkQueuePresentKHR`. `src/metal_backend.mm` is a real Apple Metal
+backend that renders to a `CAMetalLayer`, generates MSL through Tint, and
+presents drawables. Both compile only behind the private dispatch; non-Apple
+builds use `src/metal_backend_stub.c`.
+
+`src/mesa_backend.c` is the EGL/GLES compatibility fallback. It resolves EGL and
 GLES entry points through `src/backend_loader.c`, creates an offscreen
-pbuffer/surfaceless context, backs WebGPU-style textures with GLES textures and
-framebuffer objects, and executes clear, draw, and copy commands. The public ABI
-does not link against Mesa, so Dawn/Mesa details stay private.
-`NYBLER_BACKEND_AUTO` falls back to the null backend when Mesa cannot initialize;
-explicit Mesa GL reports `NYBLER_ERROR_BACKEND_UNAVAILABLE`. Keeping the loader
-in its own source also lets POSIX CI compile the exact `dlopen`/`dlsym` path
-against a mock shared library.
+pbuffer/surfaceless context or borrows GLFW's EGL surface, backs WebGPU-style
+textures with GLES textures and framebuffer objects, and executes clear, draw,
+and copy commands. Keeping the loader in its own source lets POSIX CI compile
+the exact `dlopen`/`dlsym` path against a mock shared library.
+
+When no graphics API is available, `src/backend_dispatch.c` uses a CPU texture
+path so texture creation, clear/copy recording, readback, and surface present
+still work. This is a fallback, not a replacement for the native backends.
 
 The Mesa draw path honors bind groups generically. It discovers uniform blocks in
 the pipeline's generated GLSL, assigns each block to the WebGPU binding number
@@ -127,15 +158,20 @@ exposes small `extern "C"` entry points used by `src/instance.c` and
 `src/resources.c`.
 
 ```text
-WGSL → Tint → SPIR-V → Vulkan/lavapipe
-WGSL → Tint → SPIR-V (validation) + Tint AST → GLSL ES 300 → Mesa GL
-SPIR-V input → magic/alignment check → Vulkan/lavapipe
+WGSL → Tint → SPIR-V → SPIRV-Tools validation → Vulkan
+WGSL → Tint → SPIR-V validation + Tint AST → GLSL ES 300 → Mesa GL
+WGSL → Tint → MSL with deterministic slots → Apple Metal
+SPIR-V input → Tint/SPIRV-Tools validation → Vulkan
 ```
 
 `nybler_shader_compile()` exposes standalone compilation for tooling and tests.
 Shader modules always store SPIR-V; failures carry Tint diagnostics through the
 optional `out_error` parameter. Every WGSL module is still parsed, validated,
 and compiled to SPIR-V at creation time, including modules used by Mesa GL.
+Backend pipelines validate stored SPIR-V with the locally built SPIRV-Tools
+before a backend consumes it. Vulkan consumes that SPIR-V directly; Metal
+receives MSL generated by Tint from each module's original WGSL with stable
+resource slots assigned by the pipeline layout.
 
 The Mesa GL path generates pipeline-specific GLSL from the original WGSL source
 retained on each module. `nybler_device_create_render_pipeline()` asks Tint to
@@ -165,13 +201,15 @@ the backend cannot express.
 All renderer dependencies are built locally from source:
 
 - Lexbor via CMake
-- Tint via CMake after pinned `gclient sync`
+- Tint and SPIRV-Tools via CMake after pinned `gclient sync`
+- GLFW 3.5.1 via CMake, built as a private runtime-loaded library
 - glslang from Tint's vendored source via CMake, for `glslangValidator`
 - Mesa via Meson/Ninja
 - Trex/FreeType/HarfBuzz via CMake with vendored FetchContent sources
 - winflexbison on Windows, downloaded into the local prefix for Meson
 
-No system Mesa, system Tint, or system Lexbor is used by the NybleR build. The
-current Windows default is Mesa `softpipe` with Vulkan disabled because local
-LLVM tools are not available; the backend choice is a build-time detail, not
-part of the public API.
+No system Mesa, system Tint, system GLFW, or system Lexbor is used by the
+NybleR build. The current Windows local Mesa build uses `softpipe` with Vulkan
+disabled because local LLVM tools are not available, but the real Vulkan and
+software backends are still compiled; concrete backend selection is a runtime
+choice behind the stable public API.

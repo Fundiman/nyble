@@ -28,9 +28,13 @@ typedef enum NyblerResult {
 
 typedef enum NyblerBackend {
   NYBLER_BACKEND_AUTO = 0,
+  /* Retained for source compatibility. It selects the real Vulkan backend. */
   NYBLER_BACKEND_MESA_VULKAN,
   NYBLER_BACKEND_MESA_GL,
-  NYBLER_BACKEND_NULL
+  NYBLER_BACKEND_NULL,
+  NYBLER_BACKEND_METAL,
+  NYBLER_BACKEND_VULKAN,
+  NYBLER_BACKEND_SOFTWARE
 } NyblerBackend;
 
 typedef enum NyblerShaderFormat {
@@ -177,6 +181,7 @@ typedef struct NyblerCommandEncoder NyblerCommandEncoder;
 typedef struct NyblerCommandBuffer NyblerCommandBuffer;
 typedef struct NyblerRenderPassEncoder NyblerRenderPassEncoder;
 typedef struct NyblerQueue NyblerQueue;
+typedef struct NyblerSurface NyblerSurface;
 typedef struct NyblerLayout NyblerLayout;
 typedef struct NyblerDisplayList NyblerDisplayList;
 typedef struct NyblerPainter NyblerPainter;
@@ -341,6 +346,15 @@ typedef struct NyblerInitOptions {
   int headless;
   const char *preferred_adapter;
 } NyblerInitOptions;
+
+/* A windowed surface. NybleR selects the presentation backend from the init
+ * options and available graphics APIs; GLFW and the concrete backend are
+ * private implementation details. */
+typedef struct NyblerSurfaceDescriptor {
+  uint32_t width;
+  uint32_t height;
+  const char *title;
+} NyblerSurfaceDescriptor;
 
 NYBLER_API const char *nybler_version_string(void);
 NYBLER_API uint32_t nybler_version_number(void);
@@ -581,6 +595,26 @@ NYBLER_API NyblerResult nybler_queue_submit(
   size_t command_count,
   NyblerCommandBuffer *const *commands
 );
+
+/* Windowed presentation. Create the surface before recording commands against
+ * it. The current texture is borrowed and stays valid until the next present
+ * or resize; poll events each frame so window closes are observed. */
+NYBLER_API NyblerResult nybler_device_create_surface(
+  NyblerDevice *device,
+  const NyblerSurfaceDescriptor *descriptor,
+  NyblerSurface **out_surface
+);
+NYBLER_API NyblerBackend nybler_surface_backend(const NyblerSurface *surface);
+NYBLER_API NyblerTexture *nybler_surface_current_texture(NyblerSurface *surface);
+NYBLER_API NyblerResult nybler_surface_present(NyblerSurface *surface);
+NYBLER_API void nybler_surface_poll_events(NyblerSurface *surface);
+NYBLER_API int nybler_surface_should_close(NyblerSurface *surface);
+NYBLER_API NyblerResult nybler_surface_get_size(
+  NyblerSurface *surface,
+  uint32_t *width,
+  uint32_t *height
+);
+NYBLER_API void nybler_surface_release(NyblerSurface *surface);
 
 /* Display-list paint bridge. A painter owns the shaders, pipeline, and vertex
  * buffers needed to turn display-list boxes and text into colored quads.

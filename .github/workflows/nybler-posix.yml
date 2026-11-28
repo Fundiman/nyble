@@ -87,12 +87,180 @@ jobs:
           # layout, instance lifecycle, resource validation, and paint C code
           # below are the real NybleR sources.
           cat > build/posix-ci/posix_stubs.c <<'EOF'
+          #include "backend_dispatch.h"
           #include "internal.h"
           #include "mesa_backend.h"
           #include "shader_bridge.h"
 
           #include <stdlib.h>
           #include <string.h>
+
+          /* The POSIX fast path stubs dispatch as a whole: there is no GLFW,
+           * Vulkan, or Metal runtime here, and Mesa is stubbed below. */
+          NyblerResult nybler_backend_init_offscreen(NyblerDevice *device) {
+            if (!device) return NYBLER_ERROR_INVALID_ARGUMENT;
+            /* Match the real dispatch: AUTO without Mesa falls back to the
+             * software texture path. Explicit GL stays unavailable here. */
+            if (device->backend == NYBLER_BACKEND_AUTO ||
+                device->backend == NYBLER_BACKEND_NULL ||
+                device->backend == NYBLER_BACKEND_SOFTWARE) {
+              device->backend = NYBLER_BACKEND_SOFTWARE;
+              return NYBLER_OK;
+            }
+            return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+          }
+
+          void nybler_backend_destroy_device(NyblerDevice *device) {
+            (void)device;
+          }
+
+          NyblerResult nybler_backend_create_buffer(
+            NyblerDevice *device, NyblerBuffer *buffer
+          ) {
+            (void)device;
+            (void)buffer;
+            return NYBLER_OK;
+          }
+
+          NyblerResult nybler_backend_write_buffer(
+            NyblerBuffer *buffer, uint64_t offset, const void *data, size_t size
+          ) {
+            (void)buffer;
+            (void)offset;
+            (void)data;
+            (void)size;
+            return NYBLER_OK;
+          }
+
+          void nybler_backend_destroy_buffer(NyblerBuffer *buffer) {
+            (void)buffer;
+          }
+
+          NyblerResult nybler_backend_create_texture(
+            NyblerDevice *device, NyblerTexture *texture
+          ) {
+            (void)device;
+            (void)texture;
+            return NYBLER_OK;
+          }
+
+          void nybler_backend_destroy_texture(NyblerTexture *texture) {
+            (void)texture;
+          }
+
+          NyblerResult nybler_backend_create_sampler(
+            NyblerDevice *device, NyblerSampler *sampler
+          ) {
+            (void)device;
+            (void)sampler;
+            return NYBLER_OK;
+          }
+
+          void nybler_backend_destroy_sampler(NyblerSampler *sampler) {
+            (void)sampler;
+          }
+
+          NyblerResult nybler_backend_create_bind_group_layout(
+            NyblerDevice *device, NyblerBindGroupLayout *layout
+          ) {
+            (void)device;
+            (void)layout;
+            return NYBLER_OK;
+          }
+
+          void nybler_backend_destroy_bind_group_layout(
+            NyblerBindGroupLayout *layout
+          ) {
+            (void)layout;
+          }
+
+          NyblerResult nybler_backend_create_bind_group(
+            NyblerDevice *device, NyblerBindGroup *group
+          ) {
+            (void)device;
+            (void)group;
+            return NYBLER_OK;
+          }
+
+          void nybler_backend_destroy_bind_group(NyblerBindGroup *group) {
+            (void)group;
+          }
+
+          NyblerResult nybler_backend_create_pipeline(
+            NyblerDevice *device, NyblerRenderPipeline *pipeline
+          ) {
+            (void)device;
+            (void)pipeline;
+            return NYBLER_OK;
+          }
+
+          void nybler_backend_destroy_pipeline(NyblerRenderPipeline *pipeline) {
+            (void)pipeline;
+          }
+
+          NyblerResult nybler_backend_execute(
+            NyblerDevice *device,
+            size_t command_count,
+            NyblerCommandBuffer *const *command_buffers
+          ) {
+            (void)device;
+            (void)command_count;
+            (void)command_buffers;
+            return NYBLER_OK;
+          }
+
+          NyblerResult nybler_device_create_surface(
+            NyblerDevice *device,
+            const NyblerSurfaceDescriptor *descriptor,
+            NyblerSurface **out_surface
+          ) {
+            (void)device;
+            (void)descriptor;
+            if (out_surface) *out_surface = NULL;
+            return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+          }
+
+          NyblerBackend nybler_surface_backend(const NyblerSurface *surface) {
+            (void)surface;
+            return NYBLER_BACKEND_NULL;
+          }
+
+          NyblerTexture *nybler_surface_current_texture(NyblerSurface *surface) {
+            (void)surface;
+            return NULL;
+          }
+
+          NyblerResult nybler_surface_present(NyblerSurface *surface) {
+            (void)surface;
+            return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+          }
+
+          void nybler_surface_poll_events(NyblerSurface *surface) {
+            (void)surface;
+          }
+
+          int nybler_surface_should_close(NyblerSurface *surface) {
+            (void)surface;
+            return 0;
+          }
+
+          NyblerResult nybler_surface_get_size(
+            NyblerSurface *surface, uint32_t *width, uint32_t *height
+          ) {
+            (void)surface;
+            if (!width || !height) return NYBLER_ERROR_INVALID_ARGUMENT;
+            *width = 0;
+            *height = 0;
+            return NYBLER_OK;
+          }
+
+          void nybler_surface_release(NyblerSurface *surface) {
+            (void)surface;
+          }
+
+          int nybler_backend_vulkan_available(void) { return 0; }
+          int nybler_backend_metal_available(void) { return 0; }
+          int nybler_backend_glfw_available(void) { return 0; }
 
           NyblerResult nybler_mesa_init(NyblerMesaContext **out_context) {
             if (!out_context) return NYBLER_ERROR_INVALID_ARGUMENT;
@@ -325,7 +493,7 @@ jobs:
             build/posix-ci/cpp_api_smoke.o $OBJECTS \
             "$LEXBOR_LIB" -lm -ldl -lpthread
 
-          for test in version dom layout shader bind_group resources mesa paint text; do
+          for test in version dom layout shader bind_group resources mesa present paint text; do
             test_source="tests/${test}_smoke.c"
             if [ "$test" = "version" ]; then
               test_source="build/posix-ci/version_smoke.c"
@@ -340,7 +508,7 @@ jobs:
           # Compile/link-only: bind_group/resources/mesa/paint/text assert
           # backend, pixel, or Trex glyph behavior that the stubs above
           # intentionally do not reproduce. No font path or icon is supplied.
-          for test in version dom layout shader; do
+          for test in version dom layout shader present; do
             echo "== nybler ${test} smoke =="
             "./build/posix-ci/${test}_smoke"
           done

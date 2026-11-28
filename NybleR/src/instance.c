@@ -1,5 +1,5 @@
+#include "backend_dispatch.h"
 #include "internal.h"
-#include "mesa_backend.h"
 
 #include "shader_bridge.h"
 
@@ -16,11 +16,17 @@ NyblerResult nybler_init(
   *out_instance = NULL;
   if (options->version != 1) return NYBLER_ERROR_UNSUPPORTED;
 
-  if (options->backend != NYBLER_BACKEND_AUTO &&
-      options->backend != NYBLER_BACKEND_MESA_GL &&
-      options->backend != NYBLER_BACKEND_NULL) {
-    /* Mesa Vulkan needs a local LLVM-capable driver build. */
-    return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+  switch (options->backend) {
+    case NYBLER_BACKEND_AUTO:
+    case NYBLER_BACKEND_MESA_VULKAN:
+    case NYBLER_BACKEND_MESA_GL:
+    case NYBLER_BACKEND_NULL:
+    case NYBLER_BACKEND_METAL:
+    case NYBLER_BACKEND_VULKAN:
+    case NYBLER_BACKEND_SOFTWARE:
+      break;
+    default:
+      return NYBLER_ERROR_UNSUPPORTED;
   }
 
   instance = (NyblerInstance *)calloc(1, sizeof(*instance));
@@ -72,7 +78,7 @@ NyblerResult nybler_adapter_request_device(
   NyblerDevice **out_device
 ) {
   NyblerDevice *device;
-  NyblerMesaContext *context = NULL;
+  NyblerBackend requested;
   NyblerResult result;
 
   if (!adapter || !adapter->instance || !out_device) {
@@ -80,10 +86,31 @@ NyblerResult nybler_adapter_request_device(
   }
   *out_device = NULL;
 
+  requested = adapter->instance->backend;
+  if ((requested == NYBLER_BACKEND_VULKAN ||
+       requested == NYBLER_BACKEND_MESA_VULKAN ||
+       requested == NYBLER_BACKEND_METAL) &&
+      adapter->instance->headless) {
+    return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+  }
+  if (requested == NYBLER_BACKEND_VULKAN ||
+      requested == NYBLER_BACKEND_MESA_VULKAN) {
+    if (!nybler_backend_vulkan_available() ||
+        !nybler_backend_glfw_available()) {
+      return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+    }
+  }
+  if (requested == NYBLER_BACKEND_METAL) {
+    if (!nybler_backend_metal_available() ||
+        !nybler_backend_glfw_available()) {
+      return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+    }
+  }
+
   device = (NyblerDevice *)calloc(1, sizeof(*device));
   if (!device) return NYBLER_ERROR_OUT_OF_MEMORY;
   device->adapter = adapter;
-  device->backend = adapter->instance->backend;
+  device->backend = requested;
 
   device->queue = (NyblerQueue *)calloc(1, sizeof(*device->queue));
   if (!device->queue) {
@@ -92,22 +119,19 @@ NyblerResult nybler_adapter_request_device(
   }
   device->queue->device = device;
 
-  if (device->backend == NYBLER_BACKEND_AUTO ||
-      device->backend == NYBLER_BACKEND_MESA_GL) {
-    result = nybler_mesa_init(&context);
-    if (result == NYBLER_OK) {
-      device->backend = NYBLER_BACKEND_MESA_GL;
-      device->backend_context = context;
-    } else if (adapter->instance->backend == NYBLER_BACKEND_MESA_GL) {
+  if (adapter->instance->headless || requested == NYBLER_BACKEND_MESA_GL) {
+    result = nybler_backend_init_offscreen(device);
+    if (result != NYBLER_OK) {
       free(device->queue);
       free(device);
       return result;
-    } else {
-      device->backend = NYBLER_BACKEND_NULL;
     }
-  } else {
-    device->backend = NYBLER_BACKEND_NULL;
+  } else if (requested == NYBLER_BACKEND_NULL ||
+             requested == NYBLER_BACKEND_SOFTWARE) {
+    device->backend = NYBLER_BACKEND_SOFTWARE;
   }
+  /* AUTO, Vulkan, and Metal windowed devices choose their concrete backend
+   * when nybler_device_create_surface() runs. */
 
   *out_device = device;
   return NYBLER_OK;
@@ -115,7 +139,8 @@ NyblerResult nybler_adapter_request_device(
 
 void nybler_device_release(NyblerDevice *device) {
   if (!device) return;
-  nybler_mesa_destroy((NyblerMesaContext *)device->backend_context);
+  nybler_surface_release(device->surface);
+  nybler_backend_destroy_device(device);
   free(device->queue);
   free(device);
 }

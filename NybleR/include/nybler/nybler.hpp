@@ -34,6 +34,9 @@ enum class Backend : std::uint32_t {
   MesaVulkan = NYBLER_BACKEND_MESA_VULKAN,
   MesaGL = NYBLER_BACKEND_MESA_GL,
   Null = NYBLER_BACKEND_NULL,
+  Metal = NYBLER_BACKEND_METAL,
+  Vulkan = NYBLER_BACKEND_VULKAN,
+  Software = NYBLER_BACKEND_SOFTWARE,
 };
 
 enum class ShaderFormat : std::uint32_t {
@@ -241,6 +244,31 @@ class Buffer : public detail::OwnedHandle<NyblerBuffer, nybler_buffer_release> {
 class Texture : public detail::OwnedHandle<NyblerTexture, nybler_texture_release> {
  public:
   using OwnedHandle::OwnedHandle;
+};
+
+/* A windowed surface borrows its device. The texture returned by
+ * current_texture() is also borrowed: the surface owns and replaces it. */
+class Surface : public detail::OwnedHandle<NyblerSurface, nybler_surface_release> {
+ public:
+  using OwnedHandle::OwnedHandle;
+
+  [[nodiscard]] Backend backend() const noexcept {
+    return static_cast<Backend>(nybler_surface_backend(handle_));
+  }
+
+  [[nodiscard]] NyblerTexture *current_texture() const noexcept {
+    return nybler_surface_current_texture(handle_);
+  }
+
+  NyblerResult present() { return nybler_surface_present(handle_); }
+  void poll_events() { nybler_surface_poll_events(handle_); }
+  [[nodiscard]] bool should_close() const noexcept {
+    return nybler_surface_should_close(handle_) != 0;
+  }
+
+  NyblerResult get_size(std::uint32_t &width, std::uint32_t &height) const {
+    return nybler_surface_get_size(handle_, &width, &height);
+  }
 };
 
 class CommandBuffer
@@ -509,6 +537,19 @@ inline NyblerResult create_texture(
   NyblerTexture *raw = nullptr;
   const NyblerResult result = nybler_device_create_texture(device, &descriptor, &raw);
   if (result == NYBLER_OK) *out_texture = Texture(raw);
+  return result;
+}
+
+inline NyblerResult create_surface(
+  NyblerDevice *device,
+  const NyblerSurfaceDescriptor &descriptor,
+  Surface *out_surface
+) {
+  if (!out_surface) return NYBLER_ERROR_INVALID_ARGUMENT;
+  NyblerSurface *raw = nullptr;
+  const NyblerResult result =
+    nybler_device_create_surface(device, &descriptor, &raw);
+  if (result == NYBLER_OK) *out_surface = Surface(raw);
   return result;
 }
 

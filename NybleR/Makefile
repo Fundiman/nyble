@@ -34,6 +34,19 @@ CMAKE_GENERATOR ?= Ninja
 NYBLER_CC ?= clang
 NYBLER_CXX ?= clang++
 NYBLER_JOBS ?= 2
+ifneq ($(OS),Windows_NT)
+UNAME_S ?= $(shell uname -s)
+# Apple ld has no GNU --start-group/--end-group. Keep the static-library
+# grouping on ELF platforms while allowing the full Makefile flow to parse on
+# macOS (the focused Metal CI job links its own harness).
+ifeq ($(UNAME_S),Darwin)
+NYBLER_LINK_GROUP_START ?=
+NYBLER_LINK_GROUP_END ?=
+else
+NYBLER_LINK_GROUP_START ?= -Wl,--start-group
+NYBLER_LINK_GROUP_END ?= -Wl,--end-group
+endif
+endif
 # Mesa's generated api_trace.c makes clang 22 exhaust the Windows paging file
 # even at -O0. MinGW GCC handles that file, so use it for the local Mesa build.
 MESA_CC ?= $(if $(filter Windows_NT,$(OS)),gcc,$(NYBLER_CC))
@@ -57,15 +70,21 @@ MESON_ENV = CC="$(MESA_CC)" CXX="$(MESA_CXX)" \
 	$(NYBLER_PATH_ENV)
 else
 NYBLER_TARGET_FLAGS ?=
-NYBLER_PATH_ENV = PATH="$(PREFIX)/bin:$$PATH"
+NYBLER_PATH_ENV = PATH="$(PREFIX)/bin:$$PATH" \
+	LD_LIBRARY_PATH="$(PREFIX)/lib:$$LD_LIBRARY_PATH" \
+	DYLD_LIBRARY_PATH="$(PREFIX)/lib:$$DYLD_LIBRARY_PATH"
 GLSLANG_CC ?= $(NYBLER_CC)
 GLSLANG_CXX ?= $(NYBLER_CXX)
 MESON_ENV = $(NYBLER_PATH_ENV)
 endif
 
+# Apple builds compile the real Metal backend as Objective-C++.
+NYBLER_OBJCXX_ARG ?= $(if $(filter Windows_NT,$(OS)),,-DCMAKE_OBJCXX_COMPILER=$(NYBLER_CXX))
+
 ROOT := $(abspath ..)
 LEXBOR_SRC := $(ROOT)/third_party/lexbor
 TINT_SRC := $(ROOT)/third_party/tint
+GLFW_SRC := $(ROOT)/third_party/glfw
 MESA_SRC := $(ROOT)/third_party/mesa
 GLSLANG_SRC := $(TINT_SRC)/third_party/vulkan-deps/glslang/src
 TREX_SRC := $(ROOT)/third_party/trex
@@ -76,13 +95,18 @@ STB_SRC := $(ROOT)/third_party/stb
 LEXBOR_BUILD := $(CURDIR)/$(BUILD)/lexbor
 TINT_BUILD := $(CURDIR)/$(BUILD)/tint
 TINT_ABSL_BUILD := $(TINT_BUILD)/third_party/abseil
+GLFW_BUILD := $(CURDIR)/$(BUILD)/glfw
 MESA_BUILD := $(CURDIR)/$(BUILD)/mesa
 GLSLANG_BUILD := $(CURDIR)/$(BUILD)/glslang
 TREX_BUILD := $(CURDIR)/$(BUILD)/trex
 ifeq ($(OS),Windows_NT)
 GLSLANG_VALIDATOR := $(GLSLANG_BUILD)/StandAlone/glslangValidator.exe
+SPIRV_TOOLS_LIB := SPIRV-Tools.lib
+SPIRV_TOOLS_OPT_LIB := SPIRV-Tools-opt.lib
 else
 GLSLANG_VALIDATOR := $(GLSLANG_BUILD)/StandAlone/glslangValidator
+SPIRV_TOOLS_LIB := libSPIRV-Tools.a
+SPIRV_TOOLS_OPT_LIB := libSPIRV-Tools-opt.a
 endif
 NYBLER_BUILD := $(CURDIR)/$(BUILD)/nybler
 DEPOT_TOOLS ?= $(CURDIR)/$(BUILD)/depot_tools
@@ -90,13 +114,14 @@ STAMP_DIR := $(CURDIR)/$(BUILD)/stamps
 
 LEXBOR_STAMP := $(STAMP_DIR)/lexbor.stamp
 TINT_STAMP := $(STAMP_DIR)/tint.stamp
+GLFW_STAMP := $(STAMP_DIR)/glfw.stamp
 GLSLANG_STAMP := $(STAMP_DIR)/glslang.stamp
 WINFLEXBISON_STAMP := $(STAMP_DIR)/winflexbison.stamp
 MESA_STAMP := $(STAMP_DIR)/mesa.stamp
 TREX_STAMP := $(STAMP_DIR)/trex.stamp
 NYBLER_STAMP := $(STAMP_DIR)/nybler.stamp
 NYBLER_SOURCES := $(wildcard $(CURDIR)/src/*.c $(CURDIR)/src/*.cpp \
-	$(CURDIR)/src/*.h $(CURDIR)/include/nybler/*.h \
+	$(CURDIR)/src/*.mm $(CURDIR)/src/*.h $(CURDIR)/include/nybler/*.h \
 	$(CURDIR)/include/nybler/*.hpp $(CURDIR)/CMakeLists.txt)
 
 WINFLEXBISON_VERSION ?= 2.5.25
@@ -114,6 +139,7 @@ SHADER_SMOKE_BIN := $(CURDIR)/$(BUILD)/shader-smoke$(if $(filter Windows_NT,$(OS
 BIND_GROUP_SMOKE_BIN := $(CURDIR)/$(BUILD)/bind-group-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 RESOURCES_SMOKE_BIN := $(CURDIR)/$(BUILD)/resources-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 MESA_SMOKE_BIN := $(CURDIR)/$(BUILD)/mesa-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
+PRESENT_SMOKE_BIN := $(CURDIR)/$(BUILD)/present-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 PAINT_SMOKE_BIN := $(CURDIR)/$(BUILD)/paint-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 TEXT_SMOKE_BIN := $(CURDIR)/$(BUILD)/text-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 CPP_API_SMOKE_BIN := $(CURDIR)/$(BUILD)/cpp-api-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
@@ -124,12 +150,14 @@ SHADER_SMOKE_OBJ := $(CURDIR)/$(BUILD)/shader-smoke.obj
 BIND_GROUP_SMOKE_OBJ := $(CURDIR)/$(BUILD)/bind-group-smoke.obj
 RESOURCES_SMOKE_OBJ := $(CURDIR)/$(BUILD)/resources-smoke.obj
 MESA_SMOKE_OBJ := $(CURDIR)/$(BUILD)/mesa-smoke.obj
+PRESENT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/present-smoke.obj
 PAINT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/paint-smoke.obj
 TEXT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/text-smoke.obj
 CPP_API_SMOKE_OBJ := $(CURDIR)/$(BUILD)/cpp-api-smoke.obj
 LEXBOR_LIB ?= $(PREFIX)/lib/lexbor_static.lib
 NYBLER_LIB ?= $(NYBLER_BUILD)/nybler.lib
 NYBLER_TINT_LIBS = $(wildcard $(PREFIX)/lib/tint*.lib)
+NYBLER_SPIRV_TOOLS_LIBS = $(wildcard $(PREFIX)/lib/SPIRV-Tools*.lib)
 NYBLER_ABSL_LIBS = $(wildcard $(PREFIX)/lib/absl*.lib)
 # clang++ on Windows uses the MSVC ABI and lld-link by default, so GNU linker
 # flags such as -static-libstdc++ and --start-group are ignored there.
@@ -137,7 +165,8 @@ NYBLER_CXX_LINK_FLAGS ?=
 # The NybleR CMake build uses the MSVC dynamic CRT on Windows. Match it so the
 # header-only C++ smoke can link against text.cpp and the Tint C++ libraries.
 NYBLER_CXX_RUNTIME_FLAGS ?= $(if $(filter Windows_NT,$(OS)),-D_DLL -D_MT -Xclang --dependent-lib=msvcrt,)
-NYBLER_LINK_TINT = $(NYBLER_TINT_LIBS) $(NYBLER_ABSL_LIBS) $(NYBLER_ABSL_LIBS)
+NYBLER_LINK_TINT = $(NYBLER_TINT_LIBS) $(NYBLER_SPIRV_TOOLS_LIBS) \
+	$(NYBLER_ABSL_LIBS) $(NYBLER_ABSL_LIBS)
 NYBLER_LINK_TREX = $(PREFIX)/lib/trex.lib $(PREFIX)/lib/freetype.lib $(PREFIX)/lib/harfbuzz.lib
 else
 DOM_SMOKE_OBJ := $(CURDIR)/$(BUILD)/dom-smoke.o
@@ -146,26 +175,30 @@ SHADER_SMOKE_OBJ := $(CURDIR)/$(BUILD)/shader-smoke.o
 BIND_GROUP_SMOKE_OBJ := $(CURDIR)/$(BUILD)/bind-group-smoke.o
 RESOURCES_SMOKE_OBJ := $(CURDIR)/$(BUILD)/resources-smoke.o
 MESA_SMOKE_OBJ := $(CURDIR)/$(BUILD)/mesa-smoke.o
+PRESENT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/present-smoke.o
 PAINT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/paint-smoke.o
 TEXT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/text-smoke.o
 CPP_API_SMOKE_OBJ := $(CURDIR)/$(BUILD)/cpp-api-smoke.o
 LEXBOR_LIB ?= $(PREFIX)/lib/liblexbor_static.a
 NYBLER_LIB ?= $(NYBLER_BUILD)/libnybler.a
 NYBLER_TINT_LIBS = $(wildcard $(PREFIX)/lib/libtint*.a)
+NYBLER_SPIRV_TOOLS_LIBS = $(wildcard $(PREFIX)/lib/libSPIRV-Tools*.a)
 NYBLER_ABSL_LIBS = $(wildcard $(PREFIX)/lib/libabsl*.a)
 NYBLER_CXX_LINK_FLAGS ?=
-NYBLER_LINK_TINT = -Wl,--start-group $(NYBLER_TINT_LIBS) $(NYBLER_ABSL_LIBS) -Wl,--end-group
-NYBLER_LINK_TREX = -Wl,--start-group $(PREFIX)/lib/libtrex.a $(PREFIX)/lib/libfreetype.a $(PREFIX)/lib/libharfbuzz.a -Wl,--end-group
+NYBLER_LINK_TINT = $(NYBLER_LINK_GROUP_START) $(NYBLER_TINT_LIBS) \
+	$(NYBLER_SPIRV_TOOLS_LIBS) $(NYBLER_ABSL_LIBS) $(NYBLER_LINK_GROUP_END)
+NYBLER_LINK_TREX = $(NYBLER_LINK_GROUP_START) $(PREFIX)/lib/libtrex.a $(PREFIX)/lib/libfreetype.a $(PREFIX)/lib/libharfbuzz.a $(NYBLER_LINK_GROUP_END)
 endif
 
-.PHONY: all deps lexbor tint glslang mesa trex nybler dom-smoke layout-smoke shader-smoke bind-group-smoke resources-smoke mesa-smoke paint-smoke text-smoke cpp-api-smoke check clean
+.PHONY: all deps lexbor tint glfw glslang mesa trex nybler dom-smoke layout-smoke shader-smoke bind-group-smoke resources-smoke mesa-smoke present-smoke paint-smoke text-smoke cpp-api-smoke check clean
 
 all: deps nybler
 
-deps: lexbor tint glslang mesa trex
+deps: lexbor tint glfw glslang mesa trex
 
 lexbor: $(LEXBOR_STAMP)
 tint: $(TINT_STAMP)
+glfw: $(GLFW_STAMP)
 glslang: $(GLSLANG_STAMP)
 mesa: $(MESA_STAMP)
 trex: $(TREX_STAMP)
@@ -217,7 +250,29 @@ $(TINT_STAMP): $(DEPOT_TOOLS)
 	TMPDIR=$(NYBLER_TMP) TMP=$(NYBLER_TMP) TEMP=$(NYBLER_TMP) $(CMAKE) --build $(TINT_BUILD) --parallel $(NYBLER_JOBS)
 	TMPDIR=$(NYBLER_TMP) TMP=$(NYBLER_TMP) TEMP=$(NYBLER_TMP) $(CMAKE) --build $(TINT_BUILD) --target tint_utils_bytes --parallel $(NYBLER_JOBS)
 	TMPDIR=$(NYBLER_TMP) TMP=$(NYBLER_TMP) TEMP=$(NYBLER_TMP) $(CMAKE) --install $(TINT_BUILD)
+	$(CMAKE) -E copy_if_different \
+		$(TINT_BUILD)/third_party/spirv-tools/source/$(SPIRV_TOOLS_LIB) \
+		$(PREFIX)/lib/
+	$(CMAKE) -E copy_if_different \
+		$(TINT_BUILD)/third_party/spirv-tools/source/opt/$(SPIRV_TOOLS_OPT_LIB) \
+		$(PREFIX)/lib/
 	$(PYTHON) $(CURDIR)/tools/copy_abseil_libs.py $(TINT_ABSL_BUILD) $(PREFIX)/lib
+	$(CMAKE) -E touch $@
+
+$(GLFW_STAMP):
+	$(CMAKE) -E make_directory $(STAMP_DIR)
+	$(CMAKE) -S $(GLFW_SRC) -B $(GLFW_BUILD) -G $(CMAKE_GENERATOR) \
+		-DCMAKE_C_COMPILER=$(NYBLER_CC) \
+		-DCMAKE_CXX_COMPILER=$(NYBLER_CXX) \
+		-DCMAKE_BUILD_TYPE=$(BUILD_TYPE) \
+		-DCMAKE_INSTALL_PREFIX=$(PREFIX) \
+		-DBUILD_SHARED_LIBS=ON \
+		-DGLFW_BUILD_EXAMPLES=OFF \
+		-DGLFW_BUILD_TESTS=OFF \
+		-DGLFW_BUILD_DOCS=OFF \
+		-DGLFW_INSTALL=ON
+	$(CMAKE) --build $(GLFW_BUILD) --config $(BUILD_TYPE) --parallel $(NYBLER_JOBS)
+	$(CMAKE) --install $(GLFW_BUILD) --config $(BUILD_TYPE)
 	$(CMAKE) -E touch $@
 
 $(GLSLANG_STAMP):
@@ -286,7 +341,7 @@ $(TREX_STAMP):
 	$(CMAKE) --install $(TREX_BUILD)
 	$(CMAKE) -E touch $@
 
-$(NYBLER_STAMP): $(LEXBOR_STAMP) $(TINT_STAMP) $(TREX_STAMP) $(NYBLER_SOURCES)
+$(NYBLER_STAMP): $(LEXBOR_STAMP) $(TINT_STAMP) $(GLFW_STAMP) $(TREX_STAMP) $(NYBLER_SOURCES)
 	$(CMAKE) -E make_directory $(STAMP_DIR)
 	$(CMAKE) -S $(CURDIR) -B $(NYBLER_BUILD) -G $(CMAKE_GENERATOR) \
 		-DCMAKE_C_COMPILER=$(NYBLER_CC) \
@@ -296,6 +351,7 @@ $(NYBLER_STAMP): $(LEXBOR_STAMP) $(TINT_STAMP) $(TREX_STAMP) $(NYBLER_SOURCES)
 		-DLEXBOR_ROOT=$(PREFIX) \
 		-DTINT_ROOT=$(PREFIX) \
 		-DTREX_ROOT=$(PREFIX) \
+		$(NYBLER_OBJCXX_ARG) \
 		-DCMAKE_INSTALL_PREFIX=$(PREFIX)
 	$(CMAKE) --build $(NYBLER_BUILD) --config $(BUILD_TYPE) --parallel $(NYBLER_JOBS)
 	$(CMAKE) --install $(NYBLER_BUILD) --config $(BUILD_TYPE)
@@ -361,6 +417,16 @@ mesa-smoke: nybler lexbor
 		$(NYBLER_LIB) $(LEXBOR_LIB) $(NYBLER_LINK_TINT) $(NYBLER_LINK_TREX)
 	$(NYBLER_PATH_ENV) $(MESA_SMOKE_BIN)
 
+present-smoke: nybler lexbor glfw
+	$(CMAKE) -E make_directory $(CURDIR)/$(BUILD)
+	$(NYBLER_CC) -std=c11 \
+		-I$(CURDIR)/include \
+		-c -o $(PRESENT_SMOKE_OBJ) $(CURDIR)/tests/present_smoke.c
+	$(NYBLER_CXX) $(NYBLER_CXX_LINK_FLAGS) \
+		-o $(PRESENT_SMOKE_BIN) $(PRESENT_SMOKE_OBJ) \
+		$(NYBLER_LIB) $(LEXBOR_LIB) $(NYBLER_LINK_TINT) $(NYBLER_LINK_TREX)
+	$(NYBLER_PATH_ENV) $(PRESENT_SMOKE_BIN)
+
 paint-smoke: nybler lexbor
 	$(CMAKE) -E make_directory $(CURDIR)/$(BUILD)
 	$(NYBLER_CC) -std=c11 -DLEXBOR_STATIC \
@@ -390,7 +456,7 @@ cpp-api-smoke: nybler lexbor trex
 		$(NYBLER_LIB) $(LEXBOR_LIB) $(NYBLER_LINK_TINT) $(NYBLER_LINK_TREX)
 	$(NYBLER_PATH_ENV) $(CPP_API_SMOKE_BIN) "$(TREX_SRC)/examples/fonts/Roboto-Regular.ttf"
 
-check: nybler dom-smoke layout-smoke shader-smoke bind-group-smoke resources-smoke mesa-smoke paint-smoke text-smoke cpp-api-smoke
+check: nybler dom-smoke layout-smoke shader-smoke bind-group-smoke resources-smoke mesa-smoke present-smoke paint-smoke text-smoke cpp-api-smoke
 	@echo "NybleR C API version: $$($(CMAKE) -P $(CURDIR)/cmake/print-version.cmake 2>/dev/null || echo unversioned)"
 
 clean:

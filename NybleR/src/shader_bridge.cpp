@@ -11,6 +11,8 @@
 #include "src/tint/api/tint.h"
 #include "src/tint/lang/glsl/writer/common/options.h"
 #include "src/tint/lang/glsl/writer/writer.h"
+#include "src/tint/lang/msl/writer/writer.h"
+#include "src/tint/lang/spirv/validate/validate.h"
 #include "src/tint/lang/spirv/writer/writer.h"
 #include "src/tint/lang/wgsl/ast/transform/manager.h"
 #include "src/tint/lang/wgsl/ast/transform/renamer.h"
@@ -404,6 +406,103 @@ NyblerResult TranslateGlsl(
   return NYBLER_OK;
 }
 
+NyblerResult ValidateSpirv(
+  const void *code,
+  size_t code_size,
+  char **out_error
+) {
+  if (!code || code_size < 16 || code_size % 4 != 0) {
+    SetError(out_error, "SPIR-V validation requires a non-empty 32-bit module");
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+
+  Runtime();
+  auto result = tint::spirv::validate::Validate(
+    tint::Slice<const uint32_t>(
+      reinterpret_cast<const uint32_t *>(code), code_size / sizeof(uint32_t)),
+    SPV_ENV_VULKAN_1_1);
+  if (result != tint::Success) {
+    SetError(out_error, result.Failure().reason.Str());
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  return NYBLER_OK;
+}
+
+NyblerResult TranslateMsl(
+  const void *source,
+  size_t source_size,
+  const char *entry_point,
+  const NyblerShaderBinding *bindings,
+  size_t binding_count,
+  uint8_t **out_code,
+  size_t *out_code_size,
+  char **out_error
+) {
+  Runtime();
+
+  std::string text(
+    static_cast<const char *>(source),
+    static_cast<const char *>(source) + source_size
+  );
+  tint::Source::File file("nybler.wgsl", text);
+  tint::wgsl::reader::Options options;
+  options.allowed_features = tint::wgsl::AllowedFeatures::Everything();
+  auto ir = tint::wgsl::reader::WgslToIR(&file, options);
+  if (ir != tint::Success) {
+    SetError(out_error, ir.Failure().reason.Str());
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+
+  tint::msl::writer::Options msl_options;
+  if (bindings) {
+    for (size_t i = 0; i < binding_count; ++i) {
+      tint::BindingPoint point{bindings[i].group, bindings[i].binding};
+      switch (bindings[i].type) {
+        case NYBLER_BINDING_TYPE_UNIFORM_BUFFER:
+          msl_options.bindings.uniform[point] =
+            tint::msl::writer::binding::Uniform{bindings[i].slot};
+          break;
+        case NYBLER_BINDING_TYPE_STORAGE_BUFFER:
+        case NYBLER_BINDING_TYPE_READ_ONLY_STORAGE_BUFFER:
+          msl_options.bindings.storage[point] =
+            tint::msl::writer::binding::Storage{bindings[i].slot};
+          break;
+        case NYBLER_BINDING_TYPE_SAMPLER:
+        case NYBLER_BINDING_TYPE_COMPARISON_SAMPLER:
+          msl_options.bindings.sampler[point] =
+            tint::msl::writer::binding::Sampler{bindings[i].slot};
+          break;
+        case NYBLER_BINDING_TYPE_TEXTURE:
+          msl_options.bindings.texture[point] =
+            tint::msl::writer::binding::Texture{bindings[i].slot};
+          break;
+        case NYBLER_BINDING_TYPE_STORAGE_TEXTURE:
+          msl_options.bindings.storage_texture[point] =
+            tint::msl::writer::binding::StorageTexture{bindings[i].slot};
+          break;
+        default:
+          break;
+      }
+    }
+  }
+
+  auto output = tint::msl::writer::Generate(ir.Get(), msl_options);
+  if (output != tint::Success) {
+    SetError(out_error, output.Failure().reason.Str());
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (entry_point && *entry_point &&
+      output->msl.find(entry_point) == std::string::npos) {
+    SetError(out_error, "MSL output does not contain the requested entry point");
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  uint8_t *code = CopyBytes(output->msl.data(), output->msl.size());
+  if (!code) return NYBLER_ERROR_OUT_OF_MEMORY;
+  *out_code = code;
+  *out_code_size = output->msl.size();
+  return NYBLER_OK;
+}
+
 NyblerResult CompileWgsl(
   const void *source,
   size_t source_size,
@@ -436,6 +535,8 @@ NyblerResult CompileWgsl(
       return NYBLER_ERROR_INVALID_ARGUMENT;
     }
     size_t size = output->spirv.size() * sizeof(uint32_t);
+    NyblerResult validation = ValidateSpirv(output->spirv.data(), size, out_error);
+    if (validation != NYBLER_OK) return validation;
     uint8_t *code = CopyBytes(output->spirv.data(), size);
     if (!code) return NYBLER_ERROR_OUT_OF_MEMORY;
     *out_code = code;
@@ -476,6 +577,9 @@ NyblerResult CopySpirv(
     return NYBLER_ERROR_INVALID_ARGUMENT;
   }
 
+  NyblerResult validation = ValidateSpirv(source, source_size, out_error);
+  if (validation != NYBLER_OK) return validation;
+
   uint8_t *code = CopyBytes(source, source_size);
   if (!code) return NYBLER_ERROR_OUT_OF_MEMORY;
   *out_code = code;
@@ -511,6 +615,49 @@ extern "C" NyblerResult nybler_tint_translate_glsl(
     return NYBLER_ERROR_OUT_OF_MEMORY;
   } catch (...) {
     SetError(out_error, "Tint GLSL generation failed");
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+}
+
+extern "C" NyblerResult nybler_tint_translate_msl(
+  const void *source,
+  size_t source_size,
+  const char *entry_point,
+  const NyblerShaderBinding *bindings,
+  size_t binding_count,
+  uint8_t **out_code,
+  size_t *out_code_size,
+  char **out_error
+) {
+  if (!out_code || !out_code_size || !source || source_size == 0) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  *out_code = nullptr;
+  *out_code_size = 0;
+  if (out_error) *out_error = nullptr;
+  try {
+    return TranslateMsl(
+      source, source_size, entry_point, bindings, binding_count,
+      out_code, out_code_size, out_error);
+  } catch (const std::bad_alloc &) {
+    SetError(out_error, "out of memory while generating MSL");
+    return NYBLER_ERROR_OUT_OF_MEMORY;
+  } catch (...) {
+    SetError(out_error, "Tint MSL generation failed");
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+}
+
+extern "C" NyblerResult nybler_spirv_validate(
+  const void *code,
+  size_t code_size,
+  char **out_error
+) {
+  if (out_error) *out_error = nullptr;
+  try {
+    return ValidateSpirv(code, code_size, out_error);
+  } catch (...) {
+    SetError(out_error, "SPIR-V validation failed");
     return NYBLER_ERROR_INVALID_ARGUMENT;
   }
 }

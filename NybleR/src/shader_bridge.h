@@ -32,6 +32,33 @@ typedef enum NyblerGlslStage {
   NYBLER_GLSL_STAGE_FRAGMENT
 } NyblerGlslStage;
 
+/* Flat slot assignment used when lowering WGSL bindings to GLSL or MSL. */
+typedef struct NyblerShaderBinding {
+  uint32_t group;
+  uint32_t binding;
+  uint32_t slot;
+  NyblerBindingType type;
+} NyblerShaderBinding;
+
+/* Generate MSL for one pipeline entry point with deterministic resource slots. */
+NyblerResult nybler_tint_translate_msl(
+  const void *source,
+  size_t source_size,
+  const char *entry_point,
+  const NyblerShaderBinding *bindings,
+  size_t binding_count,
+  uint8_t **out_code,
+  size_t *out_code_size,
+  char **out_error
+);
+
+/* Validate a SPIR-V binary with Tint/SPIRV-Tools before a backend consumes it. */
+NyblerResult nybler_spirv_validate(
+  const void *code,
+  size_t code_size,
+  char **out_error
+);
+
 /* Generate GLSL ES 300 for one pipeline entry point. Unlike the standalone
  * compiler, this uses the pipeline's entry point name and binds every WGSL
  * resource at the flat binding number assigned by the pipeline layout. */

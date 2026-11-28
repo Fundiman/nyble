@@ -22,9 +22,12 @@ struct NyblerQueue {
   NyblerDevice *device;
 };
 
+typedef struct NyblerGlfwWindow NyblerGlfwWindow;
+
 struct NyblerDevice {
   NyblerAdapter *adapter;
   NyblerQueue *queue;
+  NyblerSurface *surface;
   NyblerBackend backend;
   void *backend_context;
 };
@@ -46,6 +49,7 @@ struct NyblerBuffer {
   uint32_t usage;
   uint8_t *data;
   char *label;
+  void *backend;
 };
 
 struct NyblerTexture {
@@ -59,6 +63,7 @@ struct NyblerSampler {
   NyblerDevice *device;
   NyblerSamplerDescriptor descriptor;
   char *label;
+  void *backend;
 };
 
 struct NyblerBindGroupLayout {
@@ -66,6 +71,7 @@ struct NyblerBindGroupLayout {
   NyblerBindGroupLayoutEntry *entries;
   size_t entry_count;
   char *label;
+  void *backend;
 };
 
 typedef struct NyblerBindGroupEntryStorage {
@@ -84,6 +90,7 @@ struct NyblerBindGroup {
   NyblerBindGroupEntryStorage *entries;
   size_t entry_count;
   char *label;
+  void *backend;
 };
 
 struct NyblerTextRenderer {
@@ -188,9 +195,27 @@ struct NyblerCommandBuffer {
   size_t command_count;
 };
 
+struct NyblerSurface {
+  NyblerDevice *device;
+  NyblerGlfwWindow *window;
+  NyblerBackend backend;
+  void *backend_context;
+  NyblerTexture *current_texture;
+  uint32_t width;
+  uint32_t height;
+};
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 char *nybler_internal_duplicate_string(const char *value);
+void nybler_string_release(char *value);
+void nybler_shader_code_release(uint8_t *code);
 
 void nybler_internal_free_commands(NyblerCommand *commands, size_t count);
+#ifdef __cplusplus
+}
+#endif
 
 /* Text bridge implemented in text.cpp. Fills `vertices` with 32-byte textured
  * quads (position.xy, uv.xy, color.rgba) for a single display item. Returns 1
@@ -217,6 +242,9 @@ int nybler_text_shape(
  * cascade winners to layout.c without leaking Lexbor types into the public API.
  * Returned strings are heap allocated and must be released with the matching
  * release function. */
+#ifdef __cplusplus
+extern "C" {
+#endif
 char *nybler_internal_computed_style_value(
   NyblerDocument *document,
   NyblerNode *node,
@@ -226,5 +254,8 @@ char *nybler_internal_computed_style_value(
 );
 
 void nybler_internal_computed_style_value_release(char *value);
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* NYBLER_INTERNAL_H_ */

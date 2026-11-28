@@ -4,7 +4,7 @@ NybleR is the native C/C++ renderer component of Nyble. The `R` means
 **Renderer**, not [Rust](# "A compile-time subscription service for LLVM, Cargo, and whatever patience you had left after lunch.").
 
 NybleR exposes a WebGPU-style API to NybleJS while keeping the actual graphics
-implementation private. The first implementation path is:
+implementation private. The implementation path is:
 
 ```text
 Lexbor DOM/CSSOM
@@ -15,10 +15,16 @@ NybleR painter + Trex glyph atlas (FreeType + HarfBuzz)
     ↓
 NybleR WebGPU-style native API
     ↓
-Tint: full WGSL → SPIR-V / GLSL / MSL / HLSL
+Tint: full WGSL → SPIR-V / GLSL / MSL
     ↓
-Mesa: EGL/OpenGL llvmpipe or Vulkan lavapipe
+Vulkan | Metal | Mesa EGL/OpenGL | CPU software
+    ↓
+windowed surface (private GLFW) | offscreen readback
 ```
+
+Windowed presentation and concrete backend selection happen at surface creation,
+so the public API stays stable while the native implementation can choose the
+best available graphics API.
 
 ## Local source policy
 
@@ -29,8 +35,10 @@ built locally from source submodules:
 | --- | --- | --- |
 | `third_party/lexbor` | Lexbor | HTML5, DOM, CSS, selectors, URL, encoding |
 | `third_party/tint` | Tint | Full WGSL parsing/validation and SPIR-V/GLSL/MSL output |
+| `third_party/tint/.../spirv-tools` | SPIRV-Tools | SPIR-V validation before a backend consumes a module |
 | `third_party/tint/.../glslang` | glslang | Local `glslangValidator` required by Mesa's GLSL build |
-| `third_party/mesa` | Mesa | OpenGL/EGL and Vulkan software/hardware rendering |
+| `third_party/glfw` | GLFW 3.5.1 | Private window/surface integration, pinned to `d9d6f0f1f967807ffade6598ea9a631ebaf37a56` |
+| `third_party/mesa` | Mesa | OpenGL/EGL compatibility fallback |
 | `third_party/trex` | Trex | Glyph atlas and HarfBuzz text shaping |
 | `third_party/freetype` | FreeType | Font rasterization for Trex |
 | `third_party/harfbuzz` | HarfBuzz | Text shaping for Trex |
@@ -58,11 +66,12 @@ make -C NybleR
 Targets:
 
 - `lexbor` — build and install local Lexbor into `NybleR/build/local`
-- `tint` — fetch Tint's pinned build dependencies with `gclient`, then build Tint
+- `tint` — fetch Tint's pinned build dependencies with `gclient`, then build Tint and SPIRV-Tools
+- `glfw` — build and install the pinned private GLFW into `NybleR/build/local`
 - `glslang` — build Tint's vendored glslang and install `glslangValidator`
 - `mesa` — build local Mesa with EGL, GLES2, and software GL drivers
 - `trex` — build and install Trex, FreeType, and HarfBuzz from local vendored sources
-- `deps` — all five local dependency builds
+- `deps` — all six local dependency builds
 - `nybler` — build the NybleR static library and C/C++ headers
 - `dom-smoke` — public `nybler_*` DOM API smoke test: `<h1> hello world </h1>` → `hello world`
 - `layout-smoke` — inline style, block boxes, text runs, and display-list smoke test
@@ -70,10 +79,11 @@ Targets:
 - `bind-group-smoke` — uniform-buffer, deterministic sampler, and sampled-texture binding with pixel readback across two submissions
 - `resources-smoke` — buffers, textures, samplers, bind groups, pipelines, render passes, command buffers, and queue submission smoke test
 - `mesa-smoke` — local Mesa clear, triangle draw, texture-to-buffer copy, and pixel readback smoke test
+- `present-smoke` — windowed surface clear, readback, and present; skips cleanly when no windowed backend is available
 - `paint-smoke` — DOM → layout → display list → colored quads → GPU readback smoke test
 - `text-smoke` — DOM → layout → display list → Trex glyph atlas → GPU readback smoke test
 - `cpp-api-smoke` — header-only C++ wrapper smoke: buffer write/read, render pass, texture copy, queue submit, readback, programmatic NyPicture rect/text drawing, and NyCanvas/NyFont playback
-- `check` — run all nine smoke tests
+- `check` — run all ten smoke tests
 - `all` — `deps` plus `nybler`
 - `clean` — remove local build outputs
 
@@ -91,13 +101,43 @@ even at `-O0`. NybleR and Tint still use clang. `MESA_CC`, `MESA_CXX`,
 `MESA_TARGET_FLAGS`, `MESA_BUILDTYPE`, and `MESA_ARGS` can be overridden to
 enable LLVM drivers or a different toolchain when available.
 
-## Backend behavior
+## Backend behavior and windowed surfaces
 
-`nybler_init()` accepts `NYBLER_BACKEND_AUTO`, `NYBLER_BACKEND_MESA_GL`, and
-`NYBLER_BACKEND_NULL`. Mesa Vulkan remains unavailable locally because lavapipe
-requires LLVM. `AUTO` uses Mesa GL when EGL/GLES initialization succeeds and
-falls back to the null backend otherwise; explicit Mesa GL fails with
-`NYBLER_ERROR_BACKEND_UNAVAILABLE`.
+`nybler_init()` accepts `NYBLER_BACKEND_AUTO`, `NYBLER_BACKEND_VULKAN`,
+`NYBLER_BACKEND_MESA_VULKAN` (retained as a source-compatible Vulkan selector),
+`NYBLER_BACKEND_METAL`, `NYBLER_BACKEND_MESA_GL`, `NYBLER_BACKEND_NULL`, and
+`NYBLER_BACKEND_SOFTWARE`. `NULL` keeps its original offscreen meaning;
+`SOFTWARE` and `NULL` both select the CPU texture path for a windowed surface.
+
+Headless devices keep the existing offscreen Mesa path. With `AUTO`, a headless
+device uses Mesa GL when EGL/GLES initialization succeeds and otherwise falls
+back to the software texture path; an explicit `NYBLER_BACKEND_MESA_GL` request
+that cannot initialize still reports `NYBLER_ERROR_BACKEND_UNAVAILABLE`.
+
+Windowed presentation is additive. Call `nybler_device_create_surface()` before
+recording commands against the surface texture, then
+`nybler_surface_current_texture()`, `nybler_surface_present()`, and
+`nybler_surface_poll_events()` as needed. `AUTO` non-headless devices defer
+concrete backend selection to surface creation: on Apple the order is Metal,
+then Vulkan through MoltenVK when available; elsewhere Vulkan is preferred. Mesa
+EGL/OpenGL is the compatibility fallback, and the CPU software path is the last
+resort. An explicit backend request is not silently replaced.
+
+Windows are created through a private GLFW 3.5.1 runtime bridge. GLFW, Vulkan,
+Metal, Mesa, and all backend headers stay inside `NybleR/src`; no GLFW types or
+symbols appear in the installed `nybler.h`/`nybler.hpp` or in the stable
+`nybler_*` ABI. GLFW is pinned to commit
+`d9d6f0f1f967807ffade6598ea9a631ebaf37a56` and loaded dynamically, so consumers
+do not link against it directly.
+
+`src/vulkan_backend.c` is a real Vulkan backend: it loads the Vulkan loader at
+runtime, creates an instance/device, uses GLFW for `VkSurfaceKHR`, builds a
+swapchain, translates WebGPU-style resources and commands, and presents through
+`vkQueuePresentKHR`. `src/metal_backend.mm` is a real Apple backend: it draws
+through `CAMetalLayer`/`MTLCommandQueue`, generates MSL with Tint, and presents
+drawables. `src/mesa_backend.c` remains the EGL/GLES compatibility fallback.
+When no graphics API is usable, `src/backend_dispatch.c` provides a CPU texture
+fallback so readback and presentation still work.
 
 The Mesa backend resolves `libEGL`/`libGLESv2` entry points at runtime through
 the small internal loader in `src/backend_loader.c`, so the stable `nybler_*`
@@ -105,7 +145,16 @@ ABI does not link against a Mesa build. Consumers must make the locally built
 DLLs in `NybleR/build/local/bin` discoverable (for example via `PATH` on
 Windows). `make -C NybleR check` sets this path for every smoke test. The POSIX
 CI job compiles that same loader into a mock-library smoke test, so CI exercises
-the real `dlopen`/`dlsym` path without needing a GPU driver.
+the real `dlopen`/`dlsym` path without needing a GPU driver. The macOS CI job
+compiles the real Objective-C++ Metal backend and runs `present-smoke` against
+an AppKit window shim.
+
+Shader modules always store SPIR-V. WGSL is compiled and validated by Tint, and
+SPIR-V is validated with the locally built SPIRV-Tools before any backend
+consumes it. Vulkan uses the validated SPIR-V directly; Metal receives MSL
+generated from the original WGSL with deterministic resource slots; Mesa GL
+receives pipeline-specific GLSL ES 300. Features a backend cannot express are
+reported as normal WebGPU capability rejections, not as a WGSL subset parser.
 
 Bind groups work beyond the text renderer: the Mesa backend reads uniform blocks
 from each pipeline's generated GLSL, assigns them to WebGPU binding numbers with
@@ -130,8 +179,8 @@ Programmatic display lists use `nybler_display_list_create()`,
 Text is copied into the list, and `nybler_display_list_release()` frees it.
 
 The header-only `nybler.hpp` uses WebGPU names for GPU objects (`Buffer`,
-`Texture`, `CommandEncoder`, `RenderPassEncoder`, `CommandBuffer`, `Queue`) and
-NybleR's own Ny-prefixed names for painting (`NyCanvas`, `NyPicture`, `NyFont`,
+`Texture`, `Surface`, `CommandEncoder`, `RenderPassEncoder`, `CommandBuffer`,
+`Queue`) and NybleR's own Ny-prefixed names for painting (`NyCanvas`, `NyPicture`, `NyFont`,
 `NyPaint`), with `NyColor`, `NyRect`, `NyViewport`, `NyExtent3D`, `NyOrigin3D`,
 and `NyPictureItem` value aliases. These are NybleR names, not verbatim Skia
 names. Owned types expose
@@ -140,6 +189,8 @@ encoders and queues borrow their parent. `Buffer` adds typed and byte-vector
 write/read helpers, and `CommandEncoder::copy_texture_to_buffer()` builds the
 WebGPU copy views from wrapper handles. `Queue::submit()` detaches submitted
 command buffers because the C API consumes them, preventing double release.
+`Backend` exposes `Auto`, `MesaVulkan`, `MesaGL`, `Null`, `Metal`, `Vulkan`, and
+`Software`; `Surface` borrows its device and its current texture.
 
 `NyPicture` wraps a display list, either produced by layout or built
 programmatically with `append_rect()` and `append_text()`.
