@@ -139,6 +139,7 @@ SHADER_SMOKE_BIN := $(CURDIR)/$(BUILD)/shader-smoke$(if $(filter Windows_NT,$(OS
 BIND_GROUP_SMOKE_BIN := $(CURDIR)/$(BUILD)/bind-group-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 RESOURCES_SMOKE_BIN := $(CURDIR)/$(BUILD)/resources-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 COMPUTE_SMOKE_BIN := $(CURDIR)/$(BUILD)/compute-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
+VERTEX_ARENA_SMOKE_BIN := $(CURDIR)/$(BUILD)/vertex-arena-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 MESA_SMOKE_BIN := $(CURDIR)/$(BUILD)/mesa-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 PRESENT_SMOKE_BIN := $(CURDIR)/$(BUILD)/present-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 FRAME_LOOP_SMOKE_BIN := $(CURDIR)/$(BUILD)/frame-loop-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
@@ -152,6 +153,7 @@ SHADER_SMOKE_OBJ := $(CURDIR)/$(BUILD)/shader-smoke.obj
 BIND_GROUP_SMOKE_OBJ := $(CURDIR)/$(BUILD)/bind-group-smoke.obj
 RESOURCES_SMOKE_OBJ := $(CURDIR)/$(BUILD)/resources-smoke.obj
 COMPUTE_SMOKE_OBJ := $(CURDIR)/$(BUILD)/compute-smoke.obj
+VERTEX_ARENA_SMOKE_OBJ := $(CURDIR)/$(BUILD)/vertex-arena-smoke.obj
 MESA_SMOKE_OBJ := $(CURDIR)/$(BUILD)/mesa-smoke.obj
 PRESENT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/present-smoke.obj
 FRAME_LOOP_SMOKE_OBJ := $(CURDIR)/$(BUILD)/frame-loop-smoke.obj
@@ -179,6 +181,7 @@ SHADER_SMOKE_OBJ := $(CURDIR)/$(BUILD)/shader-smoke.o
 BIND_GROUP_SMOKE_OBJ := $(CURDIR)/$(BUILD)/bind-group-smoke.o
 RESOURCES_SMOKE_OBJ := $(CURDIR)/$(BUILD)/resources-smoke.o
 COMPUTE_SMOKE_OBJ := $(CURDIR)/$(BUILD)/compute-smoke.o
+VERTEX_ARENA_SMOKE_OBJ := $(CURDIR)/$(BUILD)/vertex-arena-smoke.o
 MESA_SMOKE_OBJ := $(CURDIR)/$(BUILD)/mesa-smoke.o
 PRESENT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/present-smoke.o
 FRAME_LOOP_SMOKE_OBJ := $(CURDIR)/$(BUILD)/frame-loop-smoke.o
@@ -423,6 +426,16 @@ compute-smoke: nybler lexbor
 		$(NYBLER_LIB) $(LEXBOR_LIB) $(NYBLER_LINK_TINT) $(NYBLER_LINK_TREX)
 	$(NYBLER_PATH_ENV) $(COMPUTE_SMOKE_BIN)
 
+vertex-arena-smoke: nybler lexbor
+	$(CMAKE) -E make_directory $(CURDIR)/$(BUILD)
+	$(NYBLER_CC) -std=c11 \
+		-I$(CURDIR)/include \
+		-c -o $(VERTEX_ARENA_SMOKE_OBJ) $(CURDIR)/tests/vertex_arena_smoke.c
+	$(NYBLER_CXX) $(NYBLER_CXX_LINK_FLAGS) \
+		-o $(VERTEX_ARENA_SMOKE_BIN) $(VERTEX_ARENA_SMOKE_OBJ) \
+		$(NYBLER_LIB) $(LEXBOR_LIB) $(NYBLER_LINK_TINT) $(NYBLER_LINK_TREX)
+	$(NYBLER_PATH_ENV) $(VERTEX_ARENA_SMOKE_BIN)
+
 mesa-smoke: nybler lexbor
 	$(CMAKE) -E make_directory $(CURDIR)/$(BUILD)
 	$(NYBLER_CC) -std=c11 \
@@ -482,7 +495,7 @@ cpp-api-smoke: nybler lexbor trex
 		$(NYBLER_LIB) $(LEXBOR_LIB) $(NYBLER_LINK_TINT) $(NYBLER_LINK_TREX)
 	$(NYBLER_PATH_ENV) $(CPP_API_SMOKE_BIN) "$(TREX_SRC)/examples/fonts/Roboto-Regular.ttf"
 
-check: nybler dom-smoke layout-smoke shader-smoke bind-group-smoke resources-smoke compute-smoke mesa-smoke present-smoke frame-loop-smoke paint-smoke text-smoke cpp-api-smoke
+check: nybler dom-smoke layout-smoke shader-smoke bind-group-smoke resources-smoke compute-smoke vertex-arena-smoke mesa-smoke present-smoke frame-loop-smoke paint-smoke text-smoke cpp-api-smoke
 	@echo "NybleR C API version: $$($(CMAKE) -P $(CURDIR)/cmake/print-version.cmake 2>/dev/null || echo unversioned)"
 
 clean:

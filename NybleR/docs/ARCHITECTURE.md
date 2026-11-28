@@ -87,6 +87,16 @@ normal render pass through the public WebGPU-shaped API. Callers keep the
 painter and its borrowed text renderer alive until submitted command buffers
 are done.
 
+`src/paint.c` also implements the optional retained vertex arena. By default
+each paint call allocates host arrays and two GPU buffers. With an attached
+`NyblerVertexArena`, those allocations are replaced by persistent host staging
+and reused vertex buffers; frames write updated vertex data through
+`nybler_buffer_write()`. Capacity grows geometrically, and retired buffers stay
+owned by the arena so earlier command buffers remain valid. The arena is owned
+by the caller and borrowed by the painter, and its versioned descriptor caps
+capacity when requested. Deterministic counters make reuse testable without
+backend-specific timing.
+
 `src/text.cpp` is the only file that includes Trex headers. It wraps Trex's
 `Atlas` and `TextShaper` (backed by FreeType and HarfBuzz), uploads the RGBA
 atlas through `NyblerTextureDescriptor.initial_data`, and creates the sampler,

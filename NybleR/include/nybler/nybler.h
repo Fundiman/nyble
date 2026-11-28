@@ -182,6 +182,7 @@ typedef struct NyblerCommandEncoder NyblerCommandEncoder;
 typedef struct NyblerCommandBuffer NyblerCommandBuffer;
 typedef struct NyblerRenderPassEncoder NyblerRenderPassEncoder;
 typedef struct NyblerComputePassEncoder NyblerComputePassEncoder;
+typedef struct NyblerVertexArena NyblerVertexArena;
 typedef struct NyblerQueue NyblerQueue;
 typedef struct NyblerSurface NyblerSurface;
 typedef struct NyblerLayout NyblerLayout;
@@ -363,6 +364,35 @@ typedef struct NyblerBufferCopyDescriptor {
   uint64_t destination_offset;
   uint64_t size;
 } NyblerBufferCopyDescriptor;
+
+/* Retained vertex staging for the display-list painter. An arena reuses host
+ * staging memory and two GPU vertex buffers across nybler_painter_record()
+ * calls instead of allocating fresh ones every frame. Capacities are measured
+ * in vertices. A zero initial capacity selects 256; a zero maximum means the
+ * arena may grow without a fixed limit. `version` must be 1 and `flags` must
+ * be zero. The arena borrows its device and is borrowed by a painter; release
+ * it only after command buffers recorded with it are no longer in use. */
+typedef struct NyblerVertexArenaDescriptor {
+  uint32_t version;
+  uint32_t initial_vertex_capacity;
+  uint32_t max_vertex_capacity;
+  uint32_t flags;
+} NyblerVertexArenaDescriptor;
+
+/* Deterministic counters for verifying reuse. `frames_recorded` increments
+ * once per arena-backed paint call; `buffer_reuses` counts frames that needed
+ * no new GPU buffer; `host_allocations`, `buffer_creations`, and
+ * `buffer_growths` count one-time setup or capacity changes only. */
+typedef struct NyblerVertexArenaStats {
+  uint64_t frames_recorded;
+  uint64_t host_allocations;
+  uint64_t buffer_creations;
+  uint64_t buffer_reuses;
+  uint64_t buffer_growths;
+  uint32_t color_capacity;
+  uint32_t text_capacity;
+  uint32_t stream_count;
+} NyblerVertexArenaStats;
 
 typedef struct NyblerInitOptions {
   uint32_t version;
@@ -940,6 +970,27 @@ NYBLER_API NyblerResult nybler_painter_record(
   const NyblerRenderPassDescriptor *render_pass
 );
 NYBLER_API void nybler_painter_release(NyblerPainter *painter);
+
+/* Optional retained vertex staging. Without an attached arena the painter
+ * keeps its original per-frame allocation behavior. Attaching or clearing an
+ * arena takes effect on the next nybler_painter_record() call. Capacity growth
+ * retires the previous GPU buffer instead of freeing it, so already recorded
+ * command buffers remain valid until the arena is released. Clear the arena
+ * from any painter before releasing it; the painter borrows the pointer. */
+NYBLER_API NyblerResult nybler_vertex_arena_create(
+  NyblerDevice *device,
+  const NyblerVertexArenaDescriptor *descriptor,
+  NyblerVertexArena **out_arena
+);
+NYBLER_API void nybler_vertex_arena_release(NyblerVertexArena *arena);
+NYBLER_API void nybler_vertex_arena_get_stats(
+  const NyblerVertexArena *arena,
+  NyblerVertexArenaStats *out_stats
+);
+NYBLER_API void nybler_painter_set_vertex_arena(
+  NyblerPainter *painter,
+  NyblerVertexArena *arena
+);
 
 /* Real glyph rendering backed by Trex (FreeType + HarfBuzz). A text renderer
  * owns a glyph atlas texture, sampler, bind group, and textured pipeline.

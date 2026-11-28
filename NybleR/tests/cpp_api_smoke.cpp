@@ -67,6 +67,21 @@ void compute_wrapper_syntax(
   (void)encoder.copy_buffer_to_buffer(source, 0, destination, 8, 8);
 }
 
+/* Compile-only coverage for the additive retained-vertex wrapper. */
+void vertex_arena_wrapper_syntax(nybler::NyCanvas &canvas) {
+  NyblerVertexArenaDescriptor descriptor{};
+  descriptor.version = 1;
+  descriptor.initial_vertex_capacity = 256;
+  descriptor.max_vertex_capacity = 4096;
+
+  nybler::NyVertexArena arena;
+  (void)nybler::create_vertex_arena(nullptr, descriptor, &arena);
+  const NyblerVertexArenaStats stats = arena.stats();
+  (void)stats.frames_recorded;
+  canvas.set_vertex_arena(arena);
+  canvas.clear_vertex_arena();
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {

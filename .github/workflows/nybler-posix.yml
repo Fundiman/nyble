@@ -578,7 +578,7 @@ jobs:
             build/posix-ci/cpp_api_smoke.o $OBJECTS \
             "$LEXBOR_LIB" -lm -ldl -lpthread
 
-          for test in version dom layout shader bind_group resources compute mesa present frame_loop paint text; do
+          for test in version dom layout shader bind_group resources compute vertex_arena mesa present frame_loop paint text; do
             test_source="tests/${test}_smoke.c"
             if [ "$test" = "version" ]; then
               test_source="build/posix-ci/version_smoke.c"
@@ -593,7 +593,7 @@ jobs:
           # Compile/link-only: bind_group/resources/mesa/paint/text assert
           # backend, pixel, or Trex glyph behavior that the stubs above
           # intentionally do not reproduce. No font path or icon is supplied.
-          for test in version dom layout shader compute present frame_loop; do
+          for test in version dom layout shader compute vertex_arena present frame_loop; do
             echo "== nybler ${test} smoke =="
             "./build/posix-ci/${test}_smoke"
           done

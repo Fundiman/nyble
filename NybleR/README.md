@@ -79,13 +79,14 @@ Targets:
 - `bind-group-smoke` — uniform-buffer, deterministic sampler, and sampled-texture binding with pixel readback across two submissions
 - `resources-smoke` — buffers, textures, samplers, bind groups, pipelines, render passes, command buffers, and queue submission smoke test
 - `compute-smoke` — buffer-to-buffer copies, compute pass encoding, compute layout validation, and software capability rejection smoke test
+- `vertex-arena-smoke` — retained vertex staging: reuse, geometric growth, capacity limits, deterministic stats, and descriptor validation
 - `mesa-smoke` — local Mesa clear, triangle draw, texture-to-buffer copy, and pixel readback smoke test
 - `present-smoke` — windowed surface clear, readback, and present; skips cleanly when no windowed backend is available
 - `frame-loop-smoke` — additive surface loop, frame pacing metadata, callback stop, and close-request smoke test
 - `paint-smoke` — DOM → layout → display list → colored quads → GPU readback smoke test
 - `text-smoke` — DOM → layout → display list → Trex glyph atlas → GPU readback smoke test
-- `cpp-api-smoke` — header-only C++ wrapper smoke: buffer write/read, render pass, texture copy, queue submit, readback, programmatic NyPicture rect/text drawing, and NyCanvas/NyFont playback
-- `check` — run all twelve smoke tests
+- `cpp-api-smoke` — header-only C++ wrapper smoke: buffer write/read, render pass, texture copy, queue submit, readback, programmatic NyPicture rect/text drawing, NyCanvas/NyFont playback, and retained vertex arena attachment
+- `check` — run all thirteen smoke tests
 - `all` — `deps` plus `nybler`
 - `clean` — remove local build outputs
 
@@ -210,7 +211,7 @@ Text is copied into the list, and `nybler_display_list_release()` frees it.
 The header-only `nybler.hpp` uses WebGPU names for GPU objects (`Buffer`,
 `Texture`, `ComputePipeline`, `Surface`, `CommandEncoder`, `RenderPassEncoder`,
 `ComputePassEncoder`, `CommandBuffer`, `Queue`) and NybleR's own Ny-prefixed
-names for painting (`NyCanvas`, `NyPicture`, `NyFont`, `NyPaint`), with `NyColor`,
+names for painting (`NyCanvas`, `NyPicture`, `NyFont`, `NyVertexArena`, `NyPaint`), with `NyColor`,
 `NyRect`, `NyViewport`, `NyExtent3D`, `NyOrigin3D`, and `NyPictureItem` value
 aliases. These are NybleR names, not verbatim Skia names. Owned types expose
 `native_handle()`, `valid()`, `reset()`, and move semantics; pass encoders and
@@ -236,6 +237,24 @@ clip-space quads with per-vertex colors. Transparent items are skipped. The
 painter begins and ends the render pass, so callers finish and submit the
 encoder themselves. Release the painter only after submitted commands are no
 longer in use.
+
+Painting can opt into a retained vertex arena. Without one, each
+`nybler_painter_record()` call allocates fresh host arrays and GPU vertex
+buffers and appends them to a painter-owned list. With
+`nybler_painter_set_vertex_arena()`, an arena reuses host staging and its two
+GPU vertex buffers across frames, writes updated vertex data with
+`nybler_buffer_write()`, and grows capacity geometrically only when needed.
+Growth retires the old GPU buffer without freeing it, so command buffers
+recorded earlier stay valid until `nybler_vertex_arena_release()`. Retired
+buffers are retained until release, so an unbounded arena trades GPU memory for
+fewer allocations as it grows. Clear the arena from a painter before releasing
+it because the painter only borrows the pointer. The versioned descriptor sets
+an initial and optional maximum vertex capacity; exceeding the maximum is a
+normal `NYBLER_ERROR_INVALID_ARGUMENT`, and
+`nybler_vertex_arena_get_stats()` exposes deterministic counters for reuse,
+growth, and allocation. The C++ wrapper exposes this as `NyVertexArena` and
+`NyCanvas::set_vertex_arena()`. Painters without an attached arena keep their
+original behavior, so the feature is additive.
 
 `nybler_text_renderer_create()` builds a real glyph pipeline from a font file
 using Trex (FreeType rasterization and HarfBuzz shaping). It owns an RGBA glyph

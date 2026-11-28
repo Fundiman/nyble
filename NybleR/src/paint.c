@@ -15,6 +15,35 @@ struct NyblerPainter {
   NyblerRenderPipeline *pipeline;
   NyblerTextRenderer *text_renderer;
   NyblerPainterBuffer *buffers;
+  NyblerVertexArena *vertex_arena;
+};
+
+/* Color quads have 6 floats per vertex; textured glyph quads have 8. */
+enum {
+  NYBLER_VERTEX_ARENA_COLOR = 0,
+  NYBLER_VERTEX_ARENA_TEXT = 1,
+  NYBLER_VERTEX_ARENA_STREAM_COUNT = 2
+};
+
+typedef struct NyblerVertexArenaRetired {
+  NyblerBuffer *buffer;
+  struct NyblerVertexArenaRetired *next;
+} NyblerVertexArenaRetired;
+
+typedef struct NyblerVertexArenaStream {
+  NyblerBuffer *buffer;
+  NyblerVertexArenaRetired *retired;
+  float *host;
+  size_t capacity;
+  size_t stride_floats;
+  const char *label;
+} NyblerVertexArenaStream;
+
+struct NyblerVertexArena {
+  NyblerDevice *device;
+  uint32_t max_vertex_capacity;
+  NyblerVertexArenaStream streams[NYBLER_VERTEX_ARENA_STREAM_COUNT];
+  NyblerVertexArenaStats stats;
 };
 
 static const char painter_vertex_wgsl[] =
@@ -98,6 +127,183 @@ static int nybler_painter_append_buffer(
   entry->next = painter->buffers;
   painter->buffers = entry;
   return 1;
+}
+
+/* ---- Retained vertex staging ---------------------------------------------- */
+
+static int nybler_vertex_arena_reserve_stream(
+  NyblerVertexArena *arena,
+  NyblerVertexArenaStream *stream,
+  size_t required
+) {
+  NyblerBufferDescriptor descriptor;
+  NyblerVertexArenaRetired *retired = NULL;
+  NyblerBuffer *buffer = NULL;
+  float *host;
+  size_t capacity;
+  size_t old_bytes;
+  size_t new_bytes;
+  NyblerResult result;
+
+  if (required <= stream->capacity) return 1;
+  if (arena->max_vertex_capacity &&
+      required > arena->max_vertex_capacity) {
+    return 0;
+  }
+
+  capacity = stream->capacity ? stream->capacity : 64;
+  while (capacity < required) {
+    size_t next = capacity * 2;
+    if (next < capacity) return 0;
+    if (arena->max_vertex_capacity && next > arena->max_vertex_capacity) {
+      capacity = arena->max_vertex_capacity;
+      break;
+    }
+    capacity = next;
+  }
+  if (capacity > SIZE_MAX / stream->stride_floats / sizeof(float)) return 0;
+  new_bytes = capacity * stream->stride_floats * sizeof(float);
+  old_bytes = stream->capacity * stream->stride_floats * sizeof(float);
+
+  /* Build the replacement state before mutating the stream. A failed GPU
+   * allocation must leave the old host staging and buffer usable together. */
+  host = (float *)malloc(new_bytes);
+  if (!host) return 0;
+  if (stream->host && old_bytes) memcpy(host, stream->host, old_bytes);
+
+  memset(&descriptor, 0, sizeof(descriptor));
+  descriptor.size = (uint64_t)new_bytes;
+  descriptor.usage = NYBLER_BUFFER_USAGE_VERTEX;
+  descriptor.label = stream->label;
+  result = nybler_device_create_buffer(arena->device, &descriptor, &buffer);
+  if (result != NYBLER_OK) {
+    free(host);
+    return 0;
+  }
+
+  if (stream->buffer) {
+    retired = (NyblerVertexArenaRetired *)calloc(1, sizeof(*retired));
+    if (!retired) {
+      nybler_buffer_release(buffer);
+      free(host);
+      return 0;
+    }
+  }
+
+  free(stream->host);
+  stream->host = host;
+  stream->capacity = capacity;
+  arena->stats.host_allocations++;
+
+  if (retired) {
+    retired->buffer = stream->buffer;
+    retired->next = stream->retired;
+    stream->retired = retired;
+    arena->stats.buffer_growths++;
+  }
+  stream->buffer = buffer;
+  arena->stats.buffer_creations++;
+  return 1;
+}
+
+static void nybler_vertex_arena_init_stream(
+  NyblerVertexArenaStream *stream,
+  size_t stride_floats,
+  const char *label
+) {
+  stream->stride_floats = stride_floats;
+  stream->label = label;
+}
+
+NyblerResult nybler_vertex_arena_create(
+  NyblerDevice *device,
+  const NyblerVertexArenaDescriptor *descriptor,
+  NyblerVertexArena **out_arena
+) {
+  NyblerVertexArena *arena;
+  size_t initial;
+
+  if (!device || !descriptor || !out_arena) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  *out_arena = NULL;
+  if (descriptor->version != 1 || descriptor->flags != 0) {
+    return NYBLER_ERROR_UNSUPPORTED;
+  }
+  initial = descriptor->initial_vertex_capacity ?
+    descriptor->initial_vertex_capacity : 256;
+  if (descriptor->max_vertex_capacity &&
+      initial > descriptor->max_vertex_capacity) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+
+  arena = (NyblerVertexArena *)calloc(1, sizeof(*arena));
+  if (!arena) return NYBLER_ERROR_OUT_OF_MEMORY;
+  arena->device = device;
+  arena->max_vertex_capacity = descriptor->max_vertex_capacity;
+  nybler_vertex_arena_init_stream(
+    &arena->streams[NYBLER_VERTEX_ARENA_COLOR], 6,
+    "nybler arena color vertices");
+  nybler_vertex_arena_init_stream(
+    &arena->streams[NYBLER_VERTEX_ARENA_TEXT], 8,
+    "nybler arena text vertices");
+
+  if (!nybler_vertex_arena_reserve_stream(
+        arena, &arena->streams[NYBLER_VERTEX_ARENA_COLOR], initial) ||
+      !nybler_vertex_arena_reserve_stream(
+        arena, &arena->streams[NYBLER_VERTEX_ARENA_TEXT], initial)) {
+    nybler_vertex_arena_release(arena);
+    return NYBLER_ERROR_OUT_OF_MEMORY;
+  }
+
+  *out_arena = arena;
+  return NYBLER_OK;
+}
+
+void nybler_vertex_arena_release(NyblerVertexArena *arena) {
+  NyblerVertexArenaRetired *entry;
+  NyblerVertexArenaRetired *next;
+  size_t i;
+
+  if (!arena) return;
+  for (i = 0; i < NYBLER_VERTEX_ARENA_STREAM_COUNT; ++i) {
+    NyblerVertexArenaStream *stream = &arena->streams[i];
+    entry = stream->retired;
+    while (entry) {
+      next = entry->next;
+      nybler_buffer_release(entry->buffer);
+      free(entry);
+      entry = next;
+    }
+    nybler_buffer_release(stream->buffer);
+    free(stream->host);
+  }
+  free(arena);
+}
+
+void nybler_vertex_arena_get_stats(
+  const NyblerVertexArena *arena,
+  NyblerVertexArenaStats *out_stats
+) {
+  if (!out_stats) return;
+  memset(out_stats, 0, sizeof(*out_stats));
+  if (!arena) return;
+  *out_stats = arena->stats;
+  out_stats->color_capacity =
+    (uint32_t)arena->streams[NYBLER_VERTEX_ARENA_COLOR].capacity;
+  out_stats->text_capacity =
+    (uint32_t)arena->streams[NYBLER_VERTEX_ARENA_TEXT].capacity;
+  out_stats->stream_count = 0;
+  for (size_t i = 0; i < NYBLER_VERTEX_ARENA_STREAM_COUNT; ++i) {
+    if (arena->streams[i].buffer) out_stats->stream_count++;
+  }
+}
+
+void nybler_painter_set_vertex_arena(
+  NyblerPainter *painter,
+  NyblerVertexArena *arena
+) {
+  if (painter) painter->vertex_arena = arena;
 }
 
 NyblerResult nybler_painter_create(
@@ -200,9 +406,13 @@ NyblerResult nybler_painter_record(
   NyblerRenderPassEncoder *pass = NULL;
   NyblerBuffer *color_vertices = NULL;
   NyblerBuffer *text_vertices = NULL;
-  const NyblerRenderPassColorAttachment *attachment;
   float *color_quads = NULL;
   float *text_quads = NULL;
+  NyblerVertexArena *arena = painter ? painter->vertex_arena : NULL;
+  uint64_t arena_creations_before = 0;
+  int arena_frame_reused = 0;
+  size_t color_required = 0;
+  size_t text_required = 0;
   size_t color_count = 0;
   size_t text_count = 0;
   size_t text_glyph_capacity = 0;
@@ -221,8 +431,6 @@ NyblerResult nybler_painter_record(
       !render_pass->color_attachments[0].texture) {
     return NYBLER_ERROR_INVALID_ARGUMENT;
   }
-  attachment = &render_pass->color_attachments[0];
-  (void)attachment;
 
   for (i = 0; i < nybler_display_list_length(display_list); ++i) {
     const NyblerDisplayItem *item = nybler_display_list_item(display_list, i);
@@ -238,18 +446,39 @@ NyblerResult nybler_painter_record(
       text_glyph_capacity > SIZE_MAX / (6 * 8 * sizeof(float))) {
     return NYBLER_ERROR_OUT_OF_MEMORY;
   }
+  color_required = color_count * 6;
+  text_required = text_glyph_capacity * 6;
 
-  if (color_count) {
-    color_quads = (float *)calloc(
-      color_count * 6 * 6, sizeof(*color_quads));
-    if (!color_quads) return NYBLER_ERROR_OUT_OF_MEMORY;
-  }
-  if (text_glyph_capacity) {
-    text_quads = (float *)calloc(
-      text_glyph_capacity * 6 * 8, sizeof(*text_quads));
-    if (!text_quads) {
-      free(color_quads);
+  if (arena) {
+    if (arena->max_vertex_capacity &&
+        (color_required > arena->max_vertex_capacity ||
+         text_required > arena->max_vertex_capacity)) {
+      return NYBLER_ERROR_INVALID_ARGUMENT;
+    }
+    arena_creations_before = arena->stats.buffer_creations;
+    if (!nybler_vertex_arena_reserve_stream(
+          arena, &arena->streams[NYBLER_VERTEX_ARENA_COLOR], color_required) ||
+        !nybler_vertex_arena_reserve_stream(
+          arena, &arena->streams[NYBLER_VERTEX_ARENA_TEXT], text_required)) {
       return NYBLER_ERROR_OUT_OF_MEMORY;
+    }
+    color_quads = arena->streams[NYBLER_VERTEX_ARENA_COLOR].host;
+    text_quads = arena->streams[NYBLER_VERTEX_ARENA_TEXT].host;
+    color_vertices = arena->streams[NYBLER_VERTEX_ARENA_COLOR].buffer;
+    text_vertices = arena->streams[NYBLER_VERTEX_ARENA_TEXT].buffer;
+  } else {
+    if (color_count) {
+      color_quads = (float *)calloc(
+        color_count * 6 * 6, sizeof(*color_quads));
+      if (!color_quads) return NYBLER_ERROR_OUT_OF_MEMORY;
+    }
+    if (text_glyph_capacity) {
+      text_quads = (float *)calloc(
+        text_glyph_capacity * 6 * 8, sizeof(*text_quads));
+      if (!text_quads) {
+        free(color_quads);
+        return NYBLER_ERROR_OUT_OF_MEMORY;
+      }
     }
   }
 
@@ -264,9 +493,8 @@ NyblerResult nybler_painter_record(
             &item->rect, viewport, &item->color,
             text_quads + text_index * 8, &produced,
             (text_glyph_capacity * 6) - text_index)) {
-        free(color_quads);
-        free(text_quads);
-        return NYBLER_ERROR_UNSUPPORTED;
+        result = NYBLER_ERROR_UNSUPPORTED;
+        goto fail_buffers;
       }
       text_index += produced;
     } else {
@@ -275,53 +503,68 @@ NyblerResult nybler_painter_record(
     }
   }
 
-  if (color_count) {
-    memset(&descriptor, 0, sizeof(descriptor));
-    descriptor.size = (uint64_t)color_count * 6 * 6 * sizeof(float);
-    descriptor.usage = NYBLER_BUFFER_USAGE_VERTEX;
-    descriptor.initial_data = color_quads;
-    descriptor.label = "nybler painter color vertices";
-    result = nybler_device_create_buffer(
-      painter->device, &descriptor, &color_vertices);
-    if (result != NYBLER_OK) goto fail_buffers;
-    if (!nybler_painter_append_buffer(painter, color_vertices)) {
-      nybler_buffer_release(color_vertices);
-      color_vertices = NULL;
-      result = NYBLER_ERROR_OUT_OF_MEMORY;
-      goto fail_buffers;
+  if (arena) {
+    if (color_required) {
+      result = nybler_buffer_write(
+        color_vertices, 0, color_quads,
+        color_required * 6 * sizeof(float));
+      if (result != NYBLER_OK) return result;
     }
-  }
-  if (text_count && text_index) {
-    memset(&descriptor, 0, sizeof(descriptor));
-    descriptor.size = (uint64_t)text_index * 8 * sizeof(float);
-    descriptor.usage = NYBLER_BUFFER_USAGE_VERTEX;
-    descriptor.initial_data = text_quads;
-    descriptor.label = "nybler painter text vertices";
-    result = nybler_device_create_buffer(
-      painter->device, &descriptor, &text_vertices);
-    if (result != NYBLER_OK) goto fail_buffers;
-    if (!nybler_painter_append_buffer(painter, text_vertices)) {
-      nybler_buffer_release(text_vertices);
-      text_vertices = NULL;
-      result = NYBLER_ERROR_OUT_OF_MEMORY;
-      goto fail_buffers;
+    if (text_index) {
+      result = nybler_buffer_write(
+        text_vertices, 0, text_quads, text_index * 8 * sizeof(float));
+      if (result != NYBLER_OK) return result;
     }
+    arena_frame_reused =
+      arena->stats.buffer_creations == arena_creations_before;
+  } else {
+    if (color_count) {
+      memset(&descriptor, 0, sizeof(descriptor));
+      descriptor.size = (uint64_t)color_count * 6 * 6 * sizeof(float);
+      descriptor.usage = NYBLER_BUFFER_USAGE_VERTEX;
+      descriptor.initial_data = color_quads;
+      descriptor.label = "nybler painter color vertices";
+      result = nybler_device_create_buffer(
+        painter->device, &descriptor, &color_vertices);
+      if (result != NYBLER_OK) goto fail_buffers;
+      if (!nybler_painter_append_buffer(painter, color_vertices)) {
+        nybler_buffer_release(color_vertices);
+        color_vertices = NULL;
+        result = NYBLER_ERROR_OUT_OF_MEMORY;
+        goto fail_buffers;
+      }
+    }
+    if (text_count && text_index) {
+      memset(&descriptor, 0, sizeof(descriptor));
+      descriptor.size = (uint64_t)text_index * 8 * sizeof(float);
+      descriptor.usage = NYBLER_BUFFER_USAGE_VERTEX;
+      descriptor.initial_data = text_quads;
+      descriptor.label = "nybler painter text vertices";
+      result = nybler_device_create_buffer(
+        painter->device, &descriptor, &text_vertices);
+      if (result != NYBLER_OK) goto fail_buffers;
+      if (!nybler_painter_append_buffer(painter, text_vertices)) {
+        nybler_buffer_release(text_vertices);
+        text_vertices = NULL;
+        result = NYBLER_ERROR_OUT_OF_MEMORY;
+        goto fail_buffers;
+      }
+    }
+    free(color_quads);
+    free(text_quads);
+    color_quads = NULL;
+    text_quads = NULL;
   }
-
-  free(color_quads);
-  free(text_quads);
-  color_quads = NULL;
-  text_quads = NULL;
 
   result = nybler_command_encoder_begin_render_pass(
     encoder, render_pass, &pass);
   if (result != NYBLER_OK) return result;
-  if (color_vertices) {
+  if (color_vertices && color_count) {
     nybler_render_pass_set_pipeline(pass, painter->pipeline);
     nybler_render_pass_set_vertex_buffer(pass, 0, color_vertices, 0);
     nybler_render_pass_draw(pass, (uint32_t)color_count * 6, 1, 0, 0);
   }
-  if (text_vertices && painter->text_renderer) {
+  if (text_vertices && text_index && painter->text_renderer) {
     nybler_render_pass_set_pipeline(
       pass, painter->text_renderer->pipeline);
     nybler_render_pass_set_bind_group(
@@ -330,10 +573,16 @@ NyblerResult nybler_painter_record(
     nybler_render_pass_draw(pass, (uint32_t)text_index, 1, 0, 0);
   }
   nybler_render_pass_end(pass);
+  if (arena) {
+    arena->stats.frames_recorded++;
+    if (arena_frame_reused) arena->stats.buffer_reuses++;
+  }
   return NYBLER_OK;
 
 fail_buffers:
-  free(color_quads);
-  free(text_quads);
+  if (!arena) {
+    free(color_quads);
+    free(text_quads);
+  }
   return result;
 }

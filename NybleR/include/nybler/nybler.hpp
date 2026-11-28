@@ -616,6 +616,20 @@ class NyFont : public detail::OwnedHandle<NyblerTextRenderer, nybler_text_render
   using OwnedHandle::OwnedHandle;
 };
 
+/* Optional retained vertex staging for NyCanvas. The underlying arena is
+ * borrowed by the canvas, so keep it alive while commands are in use. */
+class NyVertexArena
+  : public detail::OwnedHandle<NyblerVertexArena, nybler_vertex_arena_release> {
+ public:
+  using OwnedHandle::OwnedHandle;
+
+  [[nodiscard]] NyblerVertexArenaStats stats() const noexcept {
+    NyblerVertexArenaStats result{};
+    nybler_vertex_arena_get_stats(handle_, &result);
+    return result;
+  }
+};
+
 /* A display list is the retained drawing record. It borrows the layout that
  * produced it, so release the picture before that layout. */
 class NyPicture : public detail::OwnedHandle<NyblerDisplayList, nybler_display_list_release> {
@@ -725,6 +739,14 @@ class NyCanvas : public detail::OwnedHandle<NyblerPainter, nybler_painter_releas
   void clear_font() {
     nybler_painter_set_text_renderer(handle_, nullptr);
   }
+
+  void set_vertex_arena(NyVertexArena &arena) {
+    nybler_painter_set_vertex_arena(handle_, arena.native_handle());
+  }
+
+  void clear_vertex_arena() {
+    nybler_painter_set_vertex_arena(handle_, nullptr);
+  }
 };
 
 inline NyblerResult create_buffer(
@@ -805,6 +827,19 @@ inline NyblerResult create_picture(NyblerLayout *layout, NyPicture *out_picture)
   NyblerDisplayList *raw = nullptr;
   const NyblerResult result = nybler_layout_display_list(layout, &raw);
   if (result == NYBLER_OK) *out_picture = NyPicture(raw);
+  return result;
+}
+
+inline NyblerResult create_vertex_arena(
+  NyblerDevice *device,
+  const NyblerVertexArenaDescriptor &descriptor,
+  NyVertexArena *out_arena
+) {
+  if (!out_arena) return NYBLER_ERROR_INVALID_ARGUMENT;
+  NyblerVertexArena *raw = nullptr;
+  const NyblerResult result =
+    nybler_vertex_arena_create(device, &descriptor, &raw);
+  if (result == NYBLER_OK) *out_arena = NyVertexArena(raw);
   return result;
 }
 
