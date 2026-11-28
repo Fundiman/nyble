@@ -162,7 +162,7 @@ typedef struct NyblerMetalBindingInfo {
 @property (nonatomic, strong) CAMetalLayer *layer;
 /* Borrowed from GLFW; never retained or released here. */
 @property (nonatomic, assign) NSWindow *window;
-@property (nonatomic, strong) id<MTLDrawable> current_drawable;
+@property (nonatomic, strong) id<CAMetalDrawable> current_drawable;
 @property (nonatomic, strong) id<MTLTexture> current_texture;
 @property (nonatomic, strong) NSMutableArray *pending_copies;
 @property (nonatomic, assign) CGFloat contents_scale;
@@ -227,12 +227,12 @@ static MTLTextureUsage nybler_metal_texture_usage(uint32_t usage) {
   return (MTLTextureUsage)result;
 }
 
-static MTLAddressMode nybler_metal_address_mode(NyblerAddressMode mode) {
+static MTLSamplerAddressMode nybler_metal_address_mode(NyblerAddressMode mode) {
   switch (mode) {
-    case NYBLER_ADDRESS_MODE_REPEAT: return MTLAddressModeRepeat;
-    case NYBLER_ADDRESS_MODE_MIRROR_REPEAT: return MTLAddressModeMirrorRepeat;
+    case NYBLER_ADDRESS_MODE_REPEAT: return MTLSamplerAddressModeRepeat;
+    case NYBLER_ADDRESS_MODE_MIRROR_REPEAT: return MTLSamplerAddressModeMirrorRepeat;
     case NYBLER_ADDRESS_MODE_CLAMP_TO_EDGE:
-    default: return MTLAddressModeClamp;
+    default: return MTLSamplerAddressModeClampToEdge;
   }
 }
 
@@ -466,7 +466,7 @@ NyblerResult nybler_metal_surface_current_texture(
   }
 
   if (!context.current_drawable || !context.current_texture) {
-    id<MTLDrawable> drawable = [context.layer nextDrawable];
+    id<CAMetalDrawable> drawable = [context.layer nextDrawable];
     if (!drawable || !drawable.texture) return NYBLER_ERROR_BACKEND_UNAVAILABLE;
     context.current_drawable = drawable;
     context.current_texture = drawable.texture;
@@ -508,7 +508,7 @@ NyblerResult nybler_metal_surface_present(NyblerSurface *surface) {
     return NYBLER_ERROR_BACKEND_UNAVAILABLE;
   }
 
-  id<MTLDrawable> drawable = context.current_drawable;
+  id<CAMetalDrawable> drawable = context.current_drawable;
   if (drawable) [drawable present];
   context.current_drawable = nil;
   context.current_texture = nil;
@@ -516,7 +516,7 @@ NyblerResult nybler_metal_surface_present(NyblerSurface *surface) {
   /* surface.c reuses the same NyblerTexture across frames, so refresh its
    * backend now; the next frame's public current_texture() is then valid. */
   if (surface->current_texture) {
-    id<MTLDrawable> next = [context.layer nextDrawable];
+    id<CAMetalDrawable> next = [context.layer nextDrawable];
     if (next && next.texture) {
       context.current_drawable = next;
       context.current_texture = next.texture;
