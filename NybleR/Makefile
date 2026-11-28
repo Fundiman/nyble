@@ -140,6 +140,7 @@ BIND_GROUP_SMOKE_BIN := $(CURDIR)/$(BUILD)/bind-group-smoke$(if $(filter Windows
 RESOURCES_SMOKE_BIN := $(CURDIR)/$(BUILD)/resources-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 MESA_SMOKE_BIN := $(CURDIR)/$(BUILD)/mesa-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 PRESENT_SMOKE_BIN := $(CURDIR)/$(BUILD)/present-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
+FRAME_LOOP_SMOKE_BIN := $(CURDIR)/$(BUILD)/frame-loop-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 PAINT_SMOKE_BIN := $(CURDIR)/$(BUILD)/paint-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 TEXT_SMOKE_BIN := $(CURDIR)/$(BUILD)/text-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 CPP_API_SMOKE_BIN := $(CURDIR)/$(BUILD)/cpp-api-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
@@ -151,6 +152,7 @@ BIND_GROUP_SMOKE_OBJ := $(CURDIR)/$(BUILD)/bind-group-smoke.obj
 RESOURCES_SMOKE_OBJ := $(CURDIR)/$(BUILD)/resources-smoke.obj
 MESA_SMOKE_OBJ := $(CURDIR)/$(BUILD)/mesa-smoke.obj
 PRESENT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/present-smoke.obj
+FRAME_LOOP_SMOKE_OBJ := $(CURDIR)/$(BUILD)/frame-loop-smoke.obj
 PAINT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/paint-smoke.obj
 TEXT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/text-smoke.obj
 CPP_API_SMOKE_OBJ := $(CURDIR)/$(BUILD)/cpp-api-smoke.obj
@@ -176,6 +178,7 @@ BIND_GROUP_SMOKE_OBJ := $(CURDIR)/$(BUILD)/bind-group-smoke.o
 RESOURCES_SMOKE_OBJ := $(CURDIR)/$(BUILD)/resources-smoke.o
 MESA_SMOKE_OBJ := $(CURDIR)/$(BUILD)/mesa-smoke.o
 PRESENT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/present-smoke.o
+FRAME_LOOP_SMOKE_OBJ := $(CURDIR)/$(BUILD)/frame-loop-smoke.o
 PAINT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/paint-smoke.o
 TEXT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/text-smoke.o
 CPP_API_SMOKE_OBJ := $(CURDIR)/$(BUILD)/cpp-api-smoke.o
@@ -190,7 +193,7 @@ NYBLER_LINK_TINT = $(NYBLER_LINK_GROUP_START) $(NYBLER_TINT_LIBS) \
 NYBLER_LINK_TREX = $(NYBLER_LINK_GROUP_START) $(PREFIX)/lib/libtrex.a $(PREFIX)/lib/libfreetype.a $(PREFIX)/lib/libharfbuzz.a $(NYBLER_LINK_GROUP_END)
 endif
 
-.PHONY: all deps lexbor tint glfw glslang mesa trex nybler dom-smoke layout-smoke shader-smoke bind-group-smoke resources-smoke mesa-smoke present-smoke paint-smoke text-smoke cpp-api-smoke check clean
+.PHONY: all deps lexbor tint glfw glslang mesa trex nybler dom-smoke layout-smoke shader-smoke bind-group-smoke resources-smoke mesa-smoke present-smoke frame-loop-smoke paint-smoke text-smoke cpp-api-smoke check clean
 
 all: deps nybler
 
@@ -427,6 +430,16 @@ present-smoke: nybler lexbor glfw
 		$(NYBLER_LIB) $(LEXBOR_LIB) $(NYBLER_LINK_TINT) $(NYBLER_LINK_TREX)
 	$(NYBLER_PATH_ENV) $(PRESENT_SMOKE_BIN)
 
+frame-loop-smoke: nybler lexbor glfw
+	$(CMAKE) -E make_directory $(CURDIR)/$(BUILD)
+	$(NYBLER_CC) -std=c11 \
+		-I$(CURDIR)/include \
+		-c -o $(FRAME_LOOP_SMOKE_OBJ) $(CURDIR)/tests/frame_loop_smoke.c
+	$(NYBLER_CXX) $(NYBLER_CXX_LINK_FLAGS) \
+		-o $(FRAME_LOOP_SMOKE_BIN) $(FRAME_LOOP_SMOKE_OBJ) \
+		$(NYBLER_LIB) $(LEXBOR_LIB) $(NYBLER_LINK_TINT) $(NYBLER_LINK_TREX)
+	$(NYBLER_PATH_ENV) $(FRAME_LOOP_SMOKE_BIN)
+
 paint-smoke: nybler lexbor
 	$(CMAKE) -E make_directory $(CURDIR)/$(BUILD)
 	$(NYBLER_CC) -std=c11 -DLEXBOR_STATIC \
@@ -456,7 +469,7 @@ cpp-api-smoke: nybler lexbor trex
 		$(NYBLER_LIB) $(LEXBOR_LIB) $(NYBLER_LINK_TINT) $(NYBLER_LINK_TREX)
 	$(NYBLER_PATH_ENV) $(CPP_API_SMOKE_BIN) "$(TREX_SRC)/examples/fonts/Roboto-Regular.ttf"
 
-check: nybler dom-smoke layout-smoke shader-smoke bind-group-smoke resources-smoke mesa-smoke present-smoke paint-smoke text-smoke cpp-api-smoke
+check: nybler dom-smoke layout-smoke shader-smoke bind-group-smoke resources-smoke mesa-smoke present-smoke frame-loop-smoke paint-smoke text-smoke cpp-api-smoke
 	@echo "NybleR C API version: $$($(CMAKE) -P $(CURDIR)/cmake/print-version.cmake 2>/dev/null || echo unversioned)"
 
 clean:

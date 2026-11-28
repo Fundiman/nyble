@@ -356,6 +356,230 @@ typedef struct NyblerSurfaceDescriptor {
   const char *title;
 } NyblerSurfaceDescriptor;
 
+/* Window events and frame pacing. These types deliberately contain no GLFW or
+ * other platform types; input codes use browser-like NybleR values. */
+typedef enum NyblerEventType {
+  NYBLER_EVENT_NONE = 0,
+  NYBLER_EVENT_CLOSE,
+  NYBLER_EVENT_RESIZE,
+  NYBLER_EVENT_FOCUS,
+  NYBLER_EVENT_BLUR,
+  NYBLER_EVENT_KEY_DOWN,
+  NYBLER_EVENT_KEY_UP,
+  NYBLER_EVENT_CHAR,
+  NYBLER_EVENT_POINTER_DOWN,
+  NYBLER_EVENT_POINTER_UP,
+  NYBLER_EVENT_POINTER_MOVE,
+  NYBLER_EVENT_POINTER_ENTER,
+  NYBLER_EVENT_POINTER_LEAVE,
+  NYBLER_EVENT_SCROLL
+} NyblerEventType;
+
+typedef enum NyblerAction {
+  NYBLER_ACTION_UNKNOWN = 0,
+  NYBLER_ACTION_PRESS,
+  NYBLER_ACTION_RELEASE,
+  NYBLER_ACTION_REPEAT
+} NyblerAction;
+
+/* Modifier bit masks. */
+typedef enum NyblerModifier {
+  NYBLER_MODIFIER_SHIFT = 0x0001,
+  NYBLER_MODIFIER_CONTROL = 0x0002,
+  NYBLER_MODIFIER_ALT = 0x0004,
+  NYBLER_MODIFIER_META = 0x0008,
+  NYBLER_MODIFIER_CAPS_LOCK = 0x0010,
+  NYBLER_MODIFIER_NUM_LOCK = 0x0020
+} NyblerModifier;
+
+typedef enum NyblerMouseButton {
+  NYBLER_MOUSE_BUTTON_NONE = -1,
+  NYBLER_MOUSE_BUTTON_LEFT = 0,
+  NYBLER_MOUSE_BUTTON_MIDDLE = 1,
+  NYBLER_MOUSE_BUTTON_RIGHT = 2,
+  NYBLER_MOUSE_BUTTON_X1 = 3,
+  NYBLER_MOUSE_BUTTON_X2 = 4
+} NyblerMouseButton;
+
+/* Browser-like key codes. Printable keys use their Unicode code point value,
+ * so ASCII letters and digits match their byte values. */
+typedef enum NyblerKey {
+  NYBLER_KEY_UNKNOWN = 0,
+  NYBLER_KEY_BACKSPACE = 8,
+  NYBLER_KEY_TAB = 9,
+  NYBLER_KEY_ENTER = 13,
+  NYBLER_KEY_SHIFT = 16,
+  NYBLER_KEY_CONTROL = 17,
+  NYBLER_KEY_ALT = 18,
+  NYBLER_KEY_PAUSE = 19,
+  NYBLER_KEY_CAPS_LOCK = 20,
+  NYBLER_KEY_ESCAPE = 27,
+  NYBLER_KEY_SPACE = 32,
+  NYBLER_KEY_PAGE_UP = 33,
+  NYBLER_KEY_PAGE_DOWN = 34,
+  NYBLER_KEY_END = 35,
+  NYBLER_KEY_HOME = 36,
+  NYBLER_KEY_LEFT = 37,
+  NYBLER_KEY_UP = 38,
+  NYBLER_KEY_RIGHT = 39,
+  NYBLER_KEY_DOWN = 40,
+  NYBLER_KEY_INSERT = 45,
+  NYBLER_KEY_DELETE = 46,
+  NYBLER_KEY_0 = 48,
+  NYBLER_KEY_1 = 49,
+  NYBLER_KEY_2 = 50,
+  NYBLER_KEY_3 = 51,
+  NYBLER_KEY_4 = 52,
+  NYBLER_KEY_5 = 53,
+  NYBLER_KEY_6 = 54,
+  NYBLER_KEY_7 = 55,
+  NYBLER_KEY_8 = 56,
+  NYBLER_KEY_9 = 57,
+  NYBLER_KEY_A = 65,
+  NYBLER_KEY_B = 66,
+  NYBLER_KEY_C = 67,
+  NYBLER_KEY_D = 68,
+  NYBLER_KEY_E = 69,
+  NYBLER_KEY_F = 70,
+  NYBLER_KEY_G = 71,
+  NYBLER_KEY_H = 72,
+  NYBLER_KEY_I = 73,
+  NYBLER_KEY_J = 74,
+  NYBLER_KEY_K = 75,
+  NYBLER_KEY_L = 76,
+  NYBLER_KEY_M = 77,
+  NYBLER_KEY_N = 78,
+  NYBLER_KEY_O = 79,
+  NYBLER_KEY_P = 80,
+  NYBLER_KEY_Q = 81,
+  NYBLER_KEY_R = 82,
+  NYBLER_KEY_S = 83,
+  NYBLER_KEY_T = 84,
+  NYBLER_KEY_U = 85,
+  NYBLER_KEY_V = 86,
+  NYBLER_KEY_W = 87,
+  NYBLER_KEY_X = 88,
+  NYBLER_KEY_Y = 89,
+  NYBLER_KEY_Z = 90,
+  NYBLER_KEY_META = 91,
+  NYBLER_KEY_CONTEXT_MENU = 93,
+  NYBLER_KEY_NUMPAD_0 = 96,
+  NYBLER_KEY_NUMPAD_1 = 97,
+  NYBLER_KEY_NUMPAD_2 = 98,
+  NYBLER_KEY_NUMPAD_3 = 99,
+  NYBLER_KEY_NUMPAD_4 = 100,
+  NYBLER_KEY_NUMPAD_5 = 101,
+  NYBLER_KEY_NUMPAD_6 = 102,
+  NYBLER_KEY_NUMPAD_7 = 103,
+  NYBLER_KEY_NUMPAD_8 = 104,
+  NYBLER_KEY_NUMPAD_9 = 105,
+  NYBLER_KEY_NUMPAD_MULTIPLY = 106,
+  NYBLER_KEY_NUMPAD_ADD = 107,
+  NYBLER_KEY_NUMPAD_SEPARATOR = 108,
+  NYBLER_KEY_NUMPAD_SUBTRACT = 109,
+  NYBLER_KEY_NUMPAD_DECIMAL = 110,
+  NYBLER_KEY_NUMPAD_DIVIDE = 111,
+  NYBLER_KEY_F1 = 112,
+  NYBLER_KEY_F2 = 113,
+  NYBLER_KEY_F3 = 114,
+  NYBLER_KEY_F4 = 115,
+  NYBLER_KEY_F5 = 116,
+  NYBLER_KEY_F6 = 117,
+  NYBLER_KEY_F7 = 118,
+  NYBLER_KEY_F8 = 119,
+  NYBLER_KEY_F9 = 120,
+  NYBLER_KEY_F10 = 121,
+  NYBLER_KEY_F11 = 122,
+  NYBLER_KEY_F12 = 123,
+  NYBLER_KEY_F13 = 124,
+  NYBLER_KEY_F14 = 125,
+  NYBLER_KEY_F15 = 126,
+  NYBLER_KEY_F16 = 127,
+  NYBLER_KEY_F17 = 128,
+  NYBLER_KEY_F18 = 129,
+  NYBLER_KEY_F19 = 130,
+  NYBLER_KEY_F20 = 131,
+  NYBLER_KEY_F21 = 132,
+  NYBLER_KEY_F22 = 133,
+  NYBLER_KEY_F23 = 134,
+  NYBLER_KEY_F24 = 135,
+  NYBLER_KEY_NUM_LOCK = 144,
+  NYBLER_KEY_SCROLL_LOCK = 145,
+  NYBLER_KEY_SEMICOLON = 186,
+  NYBLER_KEY_EQUAL = 187,
+  NYBLER_KEY_COMMA = 188,
+  NYBLER_KEY_MINUS = 189,
+  NYBLER_KEY_PERIOD = 190,
+  NYBLER_KEY_SLASH = 191,
+  NYBLER_KEY_GRAVE_ACCENT = 192,
+  NYBLER_KEY_LEFT_BRACKET = 219,
+  NYBLER_KEY_BACKSLASH = 220,
+  NYBLER_KEY_RIGHT_BRACKET = 221,
+  NYBLER_KEY_APOSTROPHE = 222
+} NyblerKey;
+
+/* Event fields not relevant to a particular type are zero. `target` is the
+ * DOM node under the pointer, or the bound document body for window events.
+ * Set `handled` to 1 to prevent the default action (currently window close). */
+typedef struct NyblerEvent {
+  NyblerEventType type;
+  NyblerNode *target;
+  double timestamp;
+  uint32_t modifiers;
+  NyblerAction action;
+  int32_t key;
+  int32_t scancode;
+  uint32_t char_code;
+  NyblerMouseButton button;
+  double x;
+  double y;
+  double delta_x;
+  double delta_y;
+  uint32_t width;
+  uint32_t height;
+  int handled;
+} NyblerEvent;
+
+typedef void (*NyblerEventCallback)(
+  NyblerSurface *surface,
+  NyblerEvent *event,
+  void *userdata
+);
+
+typedef enum NyblerFrameAction {
+  NYBLER_FRAME_CONTINUE = 0,
+  NYBLER_FRAME_STOP = 1
+} NyblerFrameAction;
+
+typedef struct NyblerFrameInfo {
+  uint64_t frame_index;
+  uint64_t time_ns;
+  double elapsed_seconds;
+  double delta_seconds;
+  uint32_t width;
+  uint32_t height;
+  int should_close;
+} NyblerFrameInfo;
+
+/* Bit masks for NyblerFrameLoopOptions.flags. */
+typedef enum NyblerFrameLoopFlag {
+  NYBLER_FRAME_LOOP_FLAG_NONE = 0,
+  NYBLER_FRAME_LOOP_FLAG_POLL_EVENTS = 0x0001,
+  NYBLER_FRAME_LOOP_FLAG_PRESENT = 0x0002
+} NyblerFrameLoopFlag;
+
+typedef struct NyblerFrameLoopOptions {
+  uint32_t version;
+  uint32_t target_fps;
+  uint32_t flags;
+} NyblerFrameLoopOptions;
+
+typedef NyblerFrameAction (*NyblerFrameCallback)(
+  NyblerSurface *surface,
+  const NyblerFrameInfo *frame,
+  void *userdata
+);
+
 NYBLER_API const char *nybler_version_string(void);
 NYBLER_API uint32_t nybler_version_number(void);
 
@@ -598,7 +822,8 @@ NYBLER_API NyblerResult nybler_queue_submit(
 
 /* Windowed presentation. Create the surface before recording commands against
  * it. The current texture is borrowed and stays valid until the next present
- * or resize; poll events each frame so window closes are observed. */
+ * or resize. poll_events() dispatches queued input and resize events; the frame
+ * loop can do that automatically. */
 NYBLER_API NyblerResult nybler_device_create_surface(
   NyblerDevice *device,
   const NyblerSurfaceDescriptor *descriptor,
@@ -615,6 +840,28 @@ NYBLER_API NyblerResult nybler_surface_get_size(
   uint32_t *height
 );
 NYBLER_API void nybler_surface_release(NyblerSurface *surface);
+
+/* Native event and frame-loop API. Listeners and bound documents are borrowed:
+ * keep them alive for as long as the surface uses them. Binding an explicit
+ * layout lets pointer events target nodes from that layout; passing NULL makes
+ * the surface compute and own a layout from the bound document on demand. */
+NYBLER_API void nybler_surface_set_event_callback(
+  NyblerSurface *surface,
+  NyblerEventCallback callback,
+  void *userdata
+);
+NYBLER_API void nybler_surface_bind_event_document(
+  NyblerSurface *surface,
+  NyblerDocument *document,
+  NyblerLayout *layout
+);
+NYBLER_API void nybler_surface_set_should_close(NyblerSurface *surface, int value);
+NYBLER_API NyblerResult nybler_surface_run_loop(
+  NyblerSurface *surface,
+  const NyblerFrameLoopOptions *options,
+  NyblerFrameCallback callback,
+  void *userdata
+);
 
 /* Display-list paint bridge. A painter owns the shaders, pipeline, and vertex
  * buffers needed to turn display-list boxes and text into colored quads.

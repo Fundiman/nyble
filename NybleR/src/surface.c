@@ -4,6 +4,13 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
+#define NYBLER_NS_PER_SECOND 1000000000ULL
 
 static int nybler_surface_explicit_backend(NyblerBackend backend) {
   return backend != NYBLER_BACKEND_AUTO;
@@ -20,6 +27,49 @@ static NyblerBackend nybler_surface_select_backend(NyblerDevice *device) {
 static int nybler_surface_glfw_api(NyblerBackend backend) {
   if (backend == NYBLER_BACKEND_MESA_GL) return NYBLER_GLFW_API_EGL;
   return NYBLER_GLFW_API_NONE;
+}
+
+uint64_t nybler_internal_monotonic_ns(void) {
+#if defined(_WIN32)
+  static LARGE_INTEGER frequency;
+  static int frequency_ready = 0;
+  LARGE_INTEGER counter;
+
+  if (!frequency_ready) {
+    if (QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0) {
+      frequency_ready = 1;
+    }
+  }
+  if (frequency_ready && QueryPerformanceCounter(&counter)) {
+    return (uint64_t)(
+      counter.QuadPart * (LONGLONG)NYBLER_NS_PER_SECOND /
+      frequency.QuadPart);
+  }
+  return (uint64_t)GetTickCount64() * 1000000ULL;
+#else
+  struct timespec value;
+  if (clock_gettime(CLOCK_MONOTONIC, &value) != 0) return 0;
+  return (uint64_t)value.tv_sec * NYBLER_NS_PER_SECOND +
+    (uint64_t)value.tv_nsec;
+#endif
+}
+
+void nybler_internal_sleep_ns(uint64_t duration_ns) {
+  if (duration_ns == 0) return;
+#if defined(_WIN32)
+  {
+    DWORD milliseconds = (DWORD)(duration_ns / 1000000ULL);
+    if (milliseconds == 0) milliseconds = 1;
+    Sleep(milliseconds);
+  }
+#else
+  {
+    struct timespec request;
+    request.tv_sec = (time_t)(duration_ns / NYBLER_NS_PER_SECOND);
+    request.tv_nsec = (long)(duration_ns % NYBLER_NS_PER_SECOND);
+    nanosleep(&request, NULL);
+  }
+#endif
 }
 
 static NyblerResult nybler_surface_create_window(
@@ -88,11 +138,14 @@ NyblerResult nybler_device_create_surface(
   surface->device = device;
   surface->width = descriptor->width;
   surface->height = descriptor->height;
+  surface->content_width = descriptor->width;
+  surface->content_height = descriptor->height;
 
 again:
   device->backend = selected;
   result = nybler_surface_create_window(descriptor, selected, &surface->window);
   if (result != NYBLER_OK) goto fail;
+  nybler_glfw_set_owner(surface->window, surface);
   result = nybler_backend_init_windowed(device, surface);
   if (result != NYBLER_OK) {
     nybler_glfw_destroy(surface->window);
@@ -139,9 +192,145 @@ NyblerResult nybler_surface_present(NyblerSurface *surface) {
   return nybler_backend_surface_present(surface);
 }
 
+static void nybler_surface_clear_event_layout(NyblerSurface *surface) {
+  if (!surface) return;
+  if (surface->event_layout_owned && surface->event_layout) {
+    nybler_layout_release(surface->event_layout);
+  }
+  surface->event_layout = NULL;
+  surface->event_layout_owned = 0;
+}
+
+static NyblerLayout *nybler_surface_event_layout(NyblerSurface *surface) {
+  NyblerViewport viewport;
+
+  if (!surface || !surface->event_document) return NULL;
+  if (surface->event_layout) return surface->event_layout;
+
+  viewport.width = (float)surface->content_width;
+  viewport.height = (float)surface->content_height;
+  if (nybler_layout_compute(
+        surface->event_document, &viewport, &surface->event_layout
+      ) != NYBLER_OK) {
+    surface->event_layout = NULL;
+    return NULL;
+  }
+  surface->event_layout_owned = 1;
+  return surface->event_layout;
+}
+
+static NyblerNode *nybler_surface_default_target(NyblerSurface *surface) {
+  NyblerNode *node;
+
+  if (!surface || !surface->event_document) return NULL;
+  node = nybler_document_body(surface->event_document);
+  if (node) return node;
+  return nybler_document_document_element(surface->event_document);
+}
+
+static NyblerNode *nybler_surface_hit_test(
+  NyblerSurface *surface,
+  double x,
+  double y
+) {
+  NyblerDisplayList *list = NULL;
+  NyblerNode *target = NULL;
+  size_t i;
+  size_t length;
+  NyblerLayout *layout;
+
+  if (!surface || !surface->event_document) return NULL;
+  layout = nybler_surface_event_layout(surface);
+  if (layout && nybler_layout_display_list(layout, &list) == NYBLER_OK) {
+    length = nybler_display_list_length(list);
+    for (i = length; i > 0; i--) {
+      const NyblerDisplayItem *item = nybler_display_list_item(list, i - 1);
+      if (!item || !item->node) continue;
+      if (x >= item->rect.x &&
+          y >= item->rect.y &&
+          x < item->rect.x + item->rect.width &&
+          y < item->rect.y + item->rect.height) {
+        target = item->node;
+        break;
+      }
+    }
+    nybler_display_list_release(list);
+  }
+  return target ? target : nybler_surface_default_target(surface);
+}
+
+static double nybler_surface_event_timestamp(
+  NyblerSurface *surface,
+  uint64_t timestamp_ns
+) {
+  if (!surface->loop_start_ns || timestamp_ns < surface->loop_start_ns) {
+    return 0.0;
+  }
+  return (double)(timestamp_ns - surface->loop_start_ns) /
+    (double)NYBLER_NS_PER_SECOND;
+}
+
+static int nybler_surface_is_pointer_event(NyblerEventType type) {
+  return type == NYBLER_EVENT_POINTER_DOWN ||
+    type == NYBLER_EVENT_POINTER_UP ||
+    type == NYBLER_EVENT_POINTER_MOVE ||
+    type == NYBLER_EVENT_POINTER_ENTER ||
+    type == NYBLER_EVENT_POINTER_LEAVE ||
+    type == NYBLER_EVENT_SCROLL;
+}
+
+static void nybler_surface_emit_event(
+  void *userdata,
+  const NyblerGlfwEvent *source
+) {
+  NyblerSurface *surface = (NyblerSurface *)userdata;
+  NyblerEvent event;
+  int has_position;
+
+  if (!surface || !source || !surface->event_callback) return;
+
+  memset(&event, 0, sizeof(event));
+  event.type = source->type;
+  event.timestamp = nybler_surface_event_timestamp(surface, source->timestamp_ns);
+  event.modifiers = source->modifiers;
+  event.action = source->action;
+  event.key = source->key;
+  event.scancode = source->scancode;
+  event.char_code = source->char_code;
+  event.button = source->button;
+  event.delta_x = source->delta_x;
+  event.delta_y = source->delta_y;
+  event.width = source->width ? source->width : surface->content_width;
+  event.height = source->height ? source->height : surface->content_height;
+
+  has_position = source->type == NYBLER_EVENT_POINTER_MOVE ||
+    source->type == NYBLER_EVENT_SCROLL;
+  if (has_position) {
+    surface->pointer_x = source->x;
+    surface->pointer_y = source->y;
+  }
+  event.x = source->type == NYBLER_EVENT_POINTER_MOVE ?
+    source->x : surface->pointer_x;
+  event.y = source->type == NYBLER_EVENT_POINTER_MOVE ?
+    source->y : surface->pointer_y;
+
+  event.target = nybler_surface_is_pointer_event(event.type)
+    ? nybler_surface_hit_test(surface, event.x, event.y)
+    : nybler_surface_default_target(surface);
+
+  surface->event_callback(surface, &event, surface->event_userdata);
+
+  if (event.type == NYBLER_EVENT_CLOSE && event.handled) {
+    surface->close_requested = 0;
+    if (surface->window) nybler_glfw_set_should_close(surface->window, 0);
+  }
+}
+
 void nybler_surface_poll_events(NyblerSurface *surface) {
   uint32_t width = 0;
   uint32_t height = 0;
+  uint32_t content_width = 0;
+  uint32_t content_height = 0;
   NyblerResult result;
 
   if (!surface) return;
@@ -161,12 +350,37 @@ void nybler_surface_poll_events(NyblerSurface *surface) {
           surface, &surface->current_texture);
       }
     }
+
+    nybler_glfw_get_content_size(
+      surface->window, &content_width, &content_height);
+    if (content_width && content_height &&
+        (content_width != surface->content_width ||
+         content_height != surface->content_height)) {
+      surface->content_width = content_width;
+      surface->content_height = content_height;
+      nybler_surface_clear_event_layout(surface);
+      if (surface->event_callback) {
+        NyblerGlfwEvent event;
+        memset(&event, 0, sizeof(event));
+        event.type = NYBLER_EVENT_RESIZE;
+        event.timestamp_ns = nybler_internal_monotonic_ns();
+        event.button = NYBLER_MOUSE_BUTTON_NONE;
+        event.width = content_width;
+        event.height = content_height;
+        nybler_surface_emit_event(surface, &event);
+      }
+    }
+
+    nybler_glfw_drain_events(
+      surface->window, nybler_surface_emit_event, surface);
   }
 }
 
 int nybler_surface_should_close(NyblerSurface *surface) {
-  if (!surface || !surface->window) return 0;
-  return nybler_glfw_should_close(surface->window);
+  if (!surface) return 0;
+  if (surface->close_requested) return 1;
+  if (surface->window) return nybler_glfw_should_close(surface->window);
+  return 0;
 }
 
 NyblerResult nybler_surface_get_size(
@@ -180,6 +394,123 @@ NyblerResult nybler_surface_get_size(
   return NYBLER_OK;
 }
 
+void nybler_surface_set_event_callback(
+  NyblerSurface *surface,
+  NyblerEventCallback callback,
+  void *userdata
+) {
+  if (!surface) return;
+  surface->event_callback = callback;
+  surface->event_userdata = userdata;
+}
+
+void nybler_surface_bind_event_document(
+  NyblerSurface *surface,
+  NyblerDocument *document,
+  NyblerLayout *layout
+) {
+  if (!surface) return;
+  nybler_surface_clear_event_layout(surface);
+  surface->event_document = document;
+  surface->event_layout = document ? layout : NULL;
+  surface->event_layout_owned = 0;
+}
+
+void nybler_surface_set_should_close(NyblerSurface *surface, int value) {
+  if (!surface) return;
+  surface->close_requested = value != 0;
+  if (surface->window) {
+    nybler_glfw_set_should_close(surface->window, surface->close_requested);
+  }
+}
+
+NyblerResult nybler_surface_run_loop(
+  NyblerSurface *surface,
+  const NyblerFrameLoopOptions *options,
+  NyblerFrameCallback callback,
+  void *userdata
+) {
+  NyblerFrameLoopOptions defaults;
+  const NyblerFrameLoopOptions *selected;
+  NyblerFrameInfo frame;
+  uint64_t start_ns;
+  uint64_t previous_ns;
+  uint64_t next_ns;
+  uint64_t interval_ns = 0;
+  uint64_t frame_index = 0;
+  uint32_t flags;
+  NyblerResult result;
+
+  if (!surface || !callback) return NYBLER_ERROR_INVALID_ARGUMENT;
+  if (options && options->version != 1) return NYBLER_ERROR_INVALID_ARGUMENT;
+  if (options && options->target_fps > 1000000000u) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+
+  defaults.version = 1;
+  defaults.target_fps = 0;
+  defaults.flags = NYBLER_FRAME_LOOP_FLAG_POLL_EVENTS |
+    NYBLER_FRAME_LOOP_FLAG_PRESENT;
+  selected = options ? options : &defaults;
+  flags = selected->flags;
+  if (selected->target_fps) {
+    interval_ns = NYBLER_NS_PER_SECOND / selected->target_fps;
+  }
+
+  start_ns = nybler_internal_monotonic_ns();
+  previous_ns = start_ns;
+  next_ns = start_ns;
+  surface->loop_start_ns = start_ns;
+
+  for (;;) {
+    uint64_t now_ns = nybler_internal_monotonic_ns();
+
+    if (interval_ns) {
+      if (now_ns < next_ns) {
+        nybler_internal_sleep_ns(next_ns - now_ns);
+        now_ns = nybler_internal_monotonic_ns();
+      }
+    }
+
+    if (flags & NYBLER_FRAME_LOOP_FLAG_POLL_EVENTS) {
+      nybler_surface_poll_events(surface);
+      now_ns = nybler_internal_monotonic_ns();
+    }
+
+    memset(&frame, 0, sizeof(frame));
+    frame.frame_index = frame_index;
+    frame.time_ns = now_ns;
+    frame.elapsed_seconds =
+      (double)(now_ns - start_ns) / (double)NYBLER_NS_PER_SECOND;
+    frame.delta_seconds =
+      (double)(now_ns - previous_ns) / (double)NYBLER_NS_PER_SECOND;
+    frame.width = surface->width;
+    frame.height = surface->height;
+    frame.should_close = nybler_surface_should_close(surface);
+
+    if (callback(surface, &frame, userdata) != NYBLER_FRAME_CONTINUE) break;
+
+    if (flags & NYBLER_FRAME_LOOP_FLAG_PRESENT) {
+      result = nybler_surface_present(surface);
+      if (result != NYBLER_OK) {
+        surface->loop_start_ns = 0;
+        return result;
+      }
+    }
+    if (nybler_surface_should_close(surface)) break;
+
+    previous_ns = now_ns;
+    frame_index++;
+    if (interval_ns) {
+      next_ns += interval_ns;
+      if (next_ns <= now_ns) next_ns = now_ns + interval_ns;
+    }
+  }
+
+  surface->loop_start_ns = 0;
+  return NYBLER_OK;
+}
+
 void nybler_surface_release(NyblerSurface *surface) {
   if (!surface) return;
 
@@ -190,6 +521,10 @@ void nybler_surface_release(NyblerSurface *surface) {
     nybler_texture_release(surface->current_texture);
     surface->current_texture = NULL;
   }
+  nybler_surface_clear_event_layout(surface);
+  surface->event_document = NULL;
+  surface->event_callback = NULL;
+  surface->event_userdata = NULL;
   nybler_glfw_destroy(surface->window);
   surface->window = NULL;
   surface->backend_context = NULL;

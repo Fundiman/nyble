@@ -12,6 +12,19 @@ int check(bool condition, const char *message) {
   return 0;
 }
 
+/* Compile-only coverage for the additive frame-loop wrapper. */
+void frame_loop_wrapper_syntax(nybler::Surface &surface) {
+  nybler::NyFrameLoopOptions options{};
+  options.version = 1;
+  options.flags = static_cast<std::uint32_t>(nybler::FrameLoopFlag::PollEvents) |
+    static_cast<std::uint32_t>(nybler::FrameLoopFlag::Present);
+  surface.set_event_callback(nullptr, nullptr);
+  surface.bind_event_document(nullptr, nullptr);
+  surface.set_should_close(false);
+  (void)surface.run_loop(options, nullptr, nullptr);
+  (void)surface.run_loop(nullptr, nullptr);
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {

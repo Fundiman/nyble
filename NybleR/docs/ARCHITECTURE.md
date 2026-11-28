@@ -47,6 +47,7 @@ The API is WebGPU-shaped for rendering and DOM-shaped for platform work:
 - command encoders and pass encoders
 - texture-to-buffer copy views and buffer readback
 - windowed surfaces and presentation through a private GLFW bridge
+- native surface events and monotonic frame-loop callbacks
 - queue submission, texture readback, and surface present
 
 `nybler.hpp` stays a thin, header-only layer over that C ABI. GPU objects keep
@@ -111,11 +112,17 @@ non-headless devices defer selection to `nybler_device_create_surface()`: Apple
 prefers Metal, then Vulkan through MoltenVK; other platforms prefer Vulkan.
 Mesa EGL/OpenGL is the compatibility fallback and the CPU texture path is the
 last resort. Explicit backend requests are honored without silent substitution.
+The same file owns the additive event/frame-loop layer: it drains private GLFW
+events, translates them to browser-like `NyblerEvent` values, hit-tests pointer
+events against the bound document's layout display list, and drives monotonic
+frame pacing from `nybler_surface_run_loop()`.
 
 `src/glfw_window.c` is a private, runtime-loaded GLFW 3.5.1 bridge (pinned to
 `d9d6f0f1f967807ffade6598ea9a631ebaf37a56`). It supplies windows, native handles,
-EGL surfaces for Mesa, and `VkSurfaceKHR` for Vulkan. No GLFW type or symbol is
-exposed by `include/nybler`, and the stable `nybler_*` ABI does not link GLFW.
+EGL surfaces for Mesa, `VkSurfaceKHR` for Vulkan, and a small queued input bridge
+for close, focus, key, character, pointer, and scroll events. No GLFW type or
+symbol is exposed by `include/nybler`, and the stable `nybler_*` ABI does not
+link GLFW.
 
 `src/vulkan_backend.c` is a real Vulkan backend. It dynamically loads the
 Vulkan loader, creates an instance/device, uses GLFW for the surface, builds a

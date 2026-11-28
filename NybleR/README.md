@@ -80,10 +80,11 @@ Targets:
 - `resources-smoke` — buffers, textures, samplers, bind groups, pipelines, render passes, command buffers, and queue submission smoke test
 - `mesa-smoke` — local Mesa clear, triangle draw, texture-to-buffer copy, and pixel readback smoke test
 - `present-smoke` — windowed surface clear, readback, and present; skips cleanly when no windowed backend is available
+- `frame-loop-smoke` — additive surface loop, frame pacing metadata, callback stop, and close-request smoke test
 - `paint-smoke` — DOM → layout → display list → colored quads → GPU readback smoke test
 - `text-smoke` — DOM → layout → display list → Trex glyph atlas → GPU readback smoke test
 - `cpp-api-smoke` — header-only C++ wrapper smoke: buffer write/read, render pass, texture copy, queue submit, readback, programmatic NyPicture rect/text drawing, and NyCanvas/NyFont playback
-- `check` — run all ten smoke tests
+- `check` — run all eleven smoke tests
 - `all` — `deps` plus `nybler`
 - `clean` — remove local build outputs
 
@@ -122,6 +123,18 @@ concrete backend selection to surface creation: on Apple the order is Metal,
 then Vulkan through MoltenVK when available; elsewhere Vulkan is preferred. Mesa
 EGL/OpenGL is the compatibility fallback, and the CPU software path is the last
 resort. An explicit backend request is not silently replaced.
+
+The frame loop is also additive native API; NybleJS, the CLI, and the REPL are
+unchanged. `nybler_surface_set_event_callback()` receives keyboard, character,
+pointer, scroll, focus, resize, and close events. Binding a document with
+`nybler_surface_bind_event_document()` makes pointer events target the DOM node
+under the cursor; pass an explicit layout to reuse one the caller owns, or pass
+`NULL` to let the surface compute one on demand. Setting `event->handled` on a
+close event cancels the close. `nybler_surface_run_loop()` supplies monotonic
+frame timing and optional event polling and presenting; the frame callback
+returns `NYBLER_FRAME_STOP` to exit, and `nybler_surface_set_should_close()`
+requests a normal close from the application side. All event values are NybleR
+enums; no GLFW type crosses the installed headers.
 
 Windows are created through a private GLFW 3.5.1 runtime bridge. GLFW, Vulkan,
 Metal, Mesa, and all backend headers stay inside `NybleR/src`; no GLFW types or

@@ -22,6 +22,9 @@ using NyViewport = NyblerViewport;
 using NyExtent3D = NyblerExtent3D;
 using NyOrigin3D = NyblerOrigin3D;
 using NyPictureItem = NyblerDisplayItem;
+using NyEvent = NyblerEvent;
+using NyFrameInfo = NyblerFrameInfo;
+using NyFrameLoopOptions = NyblerFrameLoopOptions;
 
 /* A minimal paint description. It carries the color slot without adding a new
  * rendering path: callers pass it where a NyblerColor is expected. */
@@ -46,6 +49,81 @@ enum class ShaderFormat : std::uint32_t {
   GLSL = NYBLER_SHADER_FORMAT_GLSL,
   MSL = NYBLER_SHADER_FORMAT_MSL,
   HLSL = NYBLER_SHADER_FORMAT_HLSL,
+};
+
+enum class EventType : std::uint32_t {
+  None = NYBLER_EVENT_NONE,
+  Close = NYBLER_EVENT_CLOSE,
+  Resize = NYBLER_EVENT_RESIZE,
+  Focus = NYBLER_EVENT_FOCUS,
+  Blur = NYBLER_EVENT_BLUR,
+  KeyDown = NYBLER_EVENT_KEY_DOWN,
+  KeyUp = NYBLER_EVENT_KEY_UP,
+  Char = NYBLER_EVENT_CHAR,
+  PointerDown = NYBLER_EVENT_POINTER_DOWN,
+  PointerUp = NYBLER_EVENT_POINTER_UP,
+  PointerMove = NYBLER_EVENT_POINTER_MOVE,
+  PointerEnter = NYBLER_EVENT_POINTER_ENTER,
+  PointerLeave = NYBLER_EVENT_POINTER_LEAVE,
+  Scroll = NYBLER_EVENT_SCROLL,
+};
+
+enum class Action : std::uint32_t {
+  Unknown = NYBLER_ACTION_UNKNOWN,
+  Press = NYBLER_ACTION_PRESS,
+  Release = NYBLER_ACTION_RELEASE,
+  Repeat = NYBLER_ACTION_REPEAT,
+};
+
+enum class Modifier : std::uint32_t {
+  Shift = NYBLER_MODIFIER_SHIFT,
+  Control = NYBLER_MODIFIER_CONTROL,
+  Alt = NYBLER_MODIFIER_ALT,
+  Meta = NYBLER_MODIFIER_META,
+  CapsLock = NYBLER_MODIFIER_CAPS_LOCK,
+  NumLock = NYBLER_MODIFIER_NUM_LOCK,
+};
+
+enum class MouseButton : std::int32_t {
+  None = NYBLER_MOUSE_BUTTON_NONE,
+  Left = NYBLER_MOUSE_BUTTON_LEFT,
+  Middle = NYBLER_MOUSE_BUTTON_MIDDLE,
+  Right = NYBLER_MOUSE_BUTTON_RIGHT,
+  X1 = NYBLER_MOUSE_BUTTON_X1,
+  X2 = NYBLER_MOUSE_BUTTON_X2,
+};
+
+enum class Key : std::int32_t {
+  Unknown = NYBLER_KEY_UNKNOWN,
+  Backspace = NYBLER_KEY_BACKSPACE,
+  Tab = NYBLER_KEY_TAB,
+  Enter = NYBLER_KEY_ENTER,
+  Shift = NYBLER_KEY_SHIFT,
+  Control = NYBLER_KEY_CONTROL,
+  Alt = NYBLER_KEY_ALT,
+  Escape = NYBLER_KEY_ESCAPE,
+  Space = NYBLER_KEY_SPACE,
+  Left = NYBLER_KEY_LEFT,
+  Up = NYBLER_KEY_UP,
+  Right = NYBLER_KEY_RIGHT,
+  Down = NYBLER_KEY_DOWN,
+  Home = NYBLER_KEY_HOME,
+  End = NYBLER_KEY_END,
+  Insert = NYBLER_KEY_INSERT,
+  Delete = NYBLER_KEY_DELETE,
+  F1 = NYBLER_KEY_F1,
+  F12 = NYBLER_KEY_F12,
+};
+
+enum class FrameAction : std::uint32_t {
+  Continue = NYBLER_FRAME_CONTINUE,
+  Stop = NYBLER_FRAME_STOP,
+};
+
+enum class FrameLoopFlag : std::uint32_t {
+  None = NYBLER_FRAME_LOOP_FLAG_NONE,
+  PollEvents = NYBLER_FRAME_LOOP_FLAG_POLL_EVENTS,
+  Present = NYBLER_FRAME_LOOP_FLAG_PRESENT,
 };
 
 struct Version {
@@ -268,6 +346,36 @@ class Surface : public detail::OwnedHandle<NyblerSurface, nybler_surface_release
 
   NyblerResult get_size(std::uint32_t &width, std::uint32_t &height) const {
     return nybler_surface_get_size(handle_, &width, &height);
+  }
+
+  using EventCallback = NyblerEventCallback;
+  using FrameCallback = NyblerFrameCallback;
+
+  void set_event_callback(EventCallback callback, void *userdata = nullptr) noexcept {
+    nybler_surface_set_event_callback(handle_, callback, userdata);
+  }
+
+  void bind_event_document(
+    NyblerDocument *document,
+    NyblerLayout *layout = nullptr
+  ) noexcept {
+    nybler_surface_bind_event_document(handle_, document, layout);
+  }
+
+  void set_should_close(bool value = true) noexcept {
+    nybler_surface_set_should_close(handle_, value ? 1 : 0);
+  }
+
+  NyblerResult run_loop(
+    const NyFrameLoopOptions &options,
+    FrameCallback callback,
+    void *userdata = nullptr
+  ) {
+    return nybler_surface_run_loop(handle_, &options, callback, userdata);
+  }
+
+  NyblerResult run_loop(FrameCallback callback, void *userdata = nullptr) {
+    return nybler_surface_run_loop(handle_, nullptr, callback, userdata);
   }
 };
 

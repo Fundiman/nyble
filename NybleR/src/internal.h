@@ -195,6 +195,25 @@ struct NyblerCommandBuffer {
   size_t command_count;
 };
 
+/* Private window event payload. It uses only NybleR public value types so the
+ * GLFW bridge never leaks platform types into installed headers. */
+typedef struct NyblerGlfwEvent {
+  NyblerEventType type;
+  uint64_t timestamp_ns;
+  uint32_t modifiers;
+  NyblerAction action;
+  int32_t key;
+  int32_t scancode;
+  uint32_t char_code;
+  NyblerMouseButton button;
+  double x;
+  double y;
+  double delta_x;
+  double delta_y;
+  uint32_t width;
+  uint32_t height;
+} NyblerGlfwEvent;
+
 struct NyblerSurface {
   NyblerDevice *device;
   NyblerGlfwWindow *window;
@@ -203,6 +222,17 @@ struct NyblerSurface {
   NyblerTexture *current_texture;
   uint32_t width;
   uint32_t height;
+  uint32_t content_width;
+  uint32_t content_height;
+  double pointer_x;
+  double pointer_y;
+  int close_requested;
+  uint64_t loop_start_ns;
+  NyblerDocument *event_document;
+  NyblerLayout *event_layout;
+  int event_layout_owned;
+  NyblerEventCallback event_callback;
+  void *event_userdata;
 };
 
 #ifdef __cplusplus
@@ -211,6 +241,9 @@ extern "C" {
 char *nybler_internal_duplicate_string(const char *value);
 void nybler_string_release(char *value);
 void nybler_shader_code_release(uint8_t *code);
+
+uint64_t nybler_internal_monotonic_ns(void);
+void nybler_internal_sleep_ns(uint64_t duration_ns);
 
 void nybler_internal_free_commands(NyblerCommand *commands, size_t count);
 #ifdef __cplusplus

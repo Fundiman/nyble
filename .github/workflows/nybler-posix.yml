@@ -258,6 +258,44 @@ jobs:
             (void)surface;
           }
 
+          void nybler_surface_set_event_callback(
+            NyblerSurface *surface, NyblerEventCallback callback, void *userdata
+          ) {
+            (void)surface;
+            (void)callback;
+            (void)userdata;
+          }
+
+          void nybler_surface_bind_event_document(
+            NyblerSurface *surface,
+            NyblerDocument *document,
+            NyblerLayout *layout
+          ) {
+            (void)surface;
+            (void)document;
+            (void)layout;
+          }
+
+          void nybler_surface_set_should_close(
+            NyblerSurface *surface, int value
+          ) {
+            (void)surface;
+            (void)value;
+          }
+
+          NyblerResult nybler_surface_run_loop(
+            NyblerSurface *surface,
+            const NyblerFrameLoopOptions *options,
+            NyblerFrameCallback callback,
+            void *userdata
+          ) {
+            (void)surface;
+            (void)options;
+            (void)callback;
+            (void)userdata;
+            return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+          }
+
           int nybler_backend_vulkan_available(void) { return 0; }
           int nybler_backend_metal_available(void) { return 0; }
           int nybler_backend_glfw_available(void) { return 0; }
@@ -493,7 +531,7 @@ jobs:
             build/posix-ci/cpp_api_smoke.o $OBJECTS \
             "$LEXBOR_LIB" -lm -ldl -lpthread
 
-          for test in version dom layout shader bind_group resources mesa present paint text; do
+          for test in version dom layout shader bind_group resources mesa present frame_loop paint text; do
             test_source="tests/${test}_smoke.c"
             if [ "$test" = "version" ]; then
               test_source="build/posix-ci/version_smoke.c"
@@ -508,7 +546,7 @@ jobs:
           # Compile/link-only: bind_group/resources/mesa/paint/text assert
           # backend, pixel, or Trex glyph behavior that the stubs above
           # intentionally do not reproduce. No font path or icon is supplied.
-          for test in version dom layout shader present; do
+          for test in version dom layout shader present frame_loop; do
             echo "== nybler ${test} smoke =="
             "./build/posix-ci/${test}_smoke"
           done
