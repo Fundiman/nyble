@@ -7,9 +7,9 @@
 #include <string.h>
 
 #import <CoreFoundation/CoreFoundation.h>
-@import Cocoa;
-@import Metal;
-@import QuartzCore;
+#import <Cocoa/Cocoa.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
 
 /* Implemented by the GLFW window bridge; kind 3 is an AppKit NSWindow*. */
 extern "C" void *nybler_glfw_native_window(NyblerGlfwWindow *window, int *kind);

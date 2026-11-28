@@ -76,8 +76,8 @@ jobs:
           mkdir -p build/metal-ci
 
           cat > build/metal-ci/metal_harness.mm <<'EOF'
-          @import CoreFoundation;
-          @import Cocoa;
+          #import <CoreFoundation/CoreFoundation.h>
+          #import <Cocoa/Cocoa.h>
 
           #include "backend_dispatch.h"
           #include "glfw_window.h"
@@ -267,9 +267,9 @@ jobs:
             -o build/metal-ci/surface.o
           clang -std=c11 -Iinclude -Isrc -c src/backend_dispatch.c \
             -o build/metal-ci/backend_dispatch.o
-          clang++ -std=c++17 -fobjc-arc -fmodules -Iinclude -Isrc \
+          clang++ -std=c++17 -fobjc-arc -Iinclude -Isrc \
             -c src/metal_backend.mm -o build/metal-ci/metal_backend.o
-          clang++ -std=c++17 -fobjc-arc -fmodules -Iinclude -Isrc \
+          clang++ -std=c++17 -fobjc-arc -Iinclude -Isrc \
             -c build/metal-ci/metal_harness.mm -o build/metal-ci/metal_harness.o
           clang -std=c11 -Iinclude -c tests/present_smoke.c \
             -o build/metal-ci/present_smoke.o
