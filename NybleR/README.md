@@ -78,13 +78,14 @@ Targets:
 - `shader-smoke` — instance/adapter/device lifecycle and full WGSL → SPIR-V/GLSL compile smoke test
 - `bind-group-smoke` — uniform-buffer, deterministic sampler, and sampled-texture binding with pixel readback across two submissions
 - `resources-smoke` — buffers, textures, samplers, bind groups, pipelines, render passes, command buffers, and queue submission smoke test
+- `compute-smoke` — buffer-to-buffer copies, compute pass encoding, compute layout validation, and software capability rejection smoke test
 - `mesa-smoke` — local Mesa clear, triangle draw, texture-to-buffer copy, and pixel readback smoke test
 - `present-smoke` — windowed surface clear, readback, and present; skips cleanly when no windowed backend is available
 - `frame-loop-smoke` — additive surface loop, frame pacing metadata, callback stop, and close-request smoke test
 - `paint-smoke` — DOM → layout → display list → colored quads → GPU readback smoke test
 - `text-smoke` — DOM → layout → display list → Trex glyph atlas → GPU readback smoke test
 - `cpp-api-smoke` — header-only C++ wrapper smoke: buffer write/read, render pass, texture copy, queue submit, readback, programmatic NyPicture rect/text drawing, and NyCanvas/NyFont playback
-- `check` — run all eleven smoke tests
+- `check` — run all twelve smoke tests
 - `all` — `deps` plus `nybler`
 - `clean` — remove local build outputs
 
@@ -187,20 +188,35 @@ without a 256-byte alignment requirement. `nybler_buffer_read()` then exposes
 the result. Backend-specific format or usage rejections are normal WebGPU
 capability behavior.
 
+Compute is additive native API. `nybler_device_create_compute_pipeline()` accepts
+a validated SPIR-V module, an entry point, and an optional bind group layout whose
+entries expose `NYBLER_SHADER_STAGE_COMPUTE`. A command encoder can open a compute
+pass, set its pipeline and bind group 0, dispatch workgroups, and end the pass.
+Additional compute bind group indices are rejected because the pipeline
+descriptor exposes a single layout. Buffer copies must not overlap when source
+and destination are the same buffer.
+`nybler_command_encoder_copy_buffer_to_buffer()` records copies outside passes;
+`nybler_buffer_read()` sees the destination after the command buffer is
+submitted. Vulkan creates real `VkComputePipeline` objects and dispatches through
+a graphics+compute queue family; Metal creates `MTLComputePipelineState` objects
+and reads `@workgroup_size` from the original WGSL. Mesa GL and the CPU software
+fallback have no compute stage, so they return `NYBLER_ERROR_UNSUPPORTED` as a
+normal WebGPU capability rejection rather than pretending to execute shaders.
+
 Programmatic display lists use `nybler_display_list_create()`,
 `nybler_display_list_append_rect()`, and `nybler_display_list_append_text()`.
 Text is copied into the list, and `nybler_display_list_release()` frees it.
 
 The header-only `nybler.hpp` uses WebGPU names for GPU objects (`Buffer`,
-`Texture`, `Surface`, `CommandEncoder`, `RenderPassEncoder`, `CommandBuffer`,
-`Queue`) and NybleR's own Ny-prefixed names for painting (`NyCanvas`, `NyPicture`, `NyFont`,
-`NyPaint`), with `NyColor`, `NyRect`, `NyViewport`, `NyExtent3D`, `NyOrigin3D`,
-and `NyPictureItem` value aliases. These are NybleR names, not verbatim Skia
-names. Owned types expose
-`native_handle()`, `valid()`, `reset()`, and move semantics; render pass
-encoders and queues borrow their parent. `Buffer` adds typed and byte-vector
-write/read helpers, and `CommandEncoder::copy_texture_to_buffer()` builds the
-WebGPU copy views from wrapper handles. `Queue::submit()` detaches submitted
+`Texture`, `ComputePipeline`, `Surface`, `CommandEncoder`, `RenderPassEncoder`,
+`ComputePassEncoder`, `CommandBuffer`, `Queue`) and NybleR's own Ny-prefixed
+names for painting (`NyCanvas`, `NyPicture`, `NyFont`, `NyPaint`), with `NyColor`,
+`NyRect`, `NyViewport`, `NyExtent3D`, `NyOrigin3D`, and `NyPictureItem` value
+aliases. These are NybleR names, not verbatim Skia names. Owned types expose
+`native_handle()`, `valid()`, `reset()`, and move semantics; pass encoders and
+queues borrow their parent. `Buffer` adds typed and byte-vector write/read
+helpers, and `CommandEncoder` builds WebGPU-shaped copy views from wrapper
+handles for both texture and buffer copies. `Queue::submit()` detaches submitted
 command buffers because the C API consumes them, preventing double release.
 `Backend` exposes `Auto`, `MesaVulkan`, `MesaGL`, `Null`, `Metal`, `Vulkan`, and
 `Software`; `Surface` borrows its device and its current texture.

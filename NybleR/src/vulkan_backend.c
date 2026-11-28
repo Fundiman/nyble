@@ -74,6 +74,12 @@ typedef struct NyblerVulkanPipeline {
   VkFormat color_format;
 } NyblerVulkanPipeline;
 
+typedef struct NyblerVulkanComputePipeline {
+  VkPipelineLayout layout;
+  VkPipeline pipeline;
+  VkShaderModule module;
+} NyblerVulkanComputePipeline;
+
 typedef struct NyblerVulkanSwapchain {
   VkSwapchainKHR swapchain;
   VkImage *images;
@@ -93,6 +99,8 @@ struct NyblerVulkanContext {
   VkDevice device;
   uint32_t graphics_queue_family;
   uint32_t present_queue_family;
+  uint32_t compute_queue_family;
+  int compute_supported;
   VkQueue queue;
   VkCommandPool command_pool;
   VkFence fence;
@@ -310,6 +318,54 @@ static NyblerResult nybler_vk_upload_buffer(
   result = nybler_vk_submit_and_wait(context, cmd);
   nybler_vk_destroy_buffer_object(context, &staging);
   return result;
+}
+
+static NyblerResult nybler_vk_readback_buffer(
+  NyblerVulkanContext *context,
+  NyblerVulkanBuffer *source,
+  VkDeviceSize offset,
+  uint8_t *destination,
+  size_t size
+) {
+  NyblerVulkanBuffer staging;
+  VkCommandBuffer cmd = VK_NULL_HANDLE;
+  VkBufferCopy region;
+  void *mapped = NULL;
+  NyblerResult result;
+  VkResult vr;
+
+  if (!source || !destination || size == 0) return NYBLER_OK;
+  result = nybler_vk_create_buffer_object(
+    context, (VkDeviceSize)size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+    &staging);
+  if (result != NYBLER_OK) return result;
+
+  result = nybler_vk_begin_single_use(context, &cmd);
+  if (result != NYBLER_OK) {
+    nybler_vk_destroy_buffer_object(context, &staging);
+    return result;
+  }
+  memset(&region, 0, sizeof(region));
+  region.srcOffset = offset;
+  region.dstOffset = 0;
+  region.size = (VkDeviceSize)size;
+  vkCmdCopyBuffer(cmd, source->buffer, staging.buffer, 1, &region);
+  result = nybler_vk_submit_and_wait(context, cmd);
+  if (result != NYBLER_OK) {
+    nybler_vk_destroy_buffer_object(context, &staging);
+    return result;
+  }
+
+  vr = vkMapMemory(context->device, staging.memory, 0, (VkDeviceSize)size, 0, &mapped);
+  if (vr != VK_SUCCESS) {
+    nybler_vk_destroy_buffer_object(context, &staging);
+    return nybler_vk_result(vr);
+  }
+  memcpy(destination, mapped, size);
+  vkUnmapMemory(context->device, staging.memory);
+  nybler_vk_destroy_buffer_object(context, &staging);
+  return NYBLER_OK;
 }
 
 static VkFormat nybler_vk_format(NyblerTextureFormat format) {
@@ -714,7 +770,9 @@ static int nybler_vk_pick_physical_device(NyblerVulkanContext *context, NyblerSu
     VkQueueFamilyProperties *queues = NULL;
     uint32_t q;
     uint32_t graphics = UINT32_MAX;
+    uint32_t graphics_compute = UINT32_MAX;
     uint32_t present = UINT32_MAX;
+    uint32_t selected;
 
     vkGetPhysicalDeviceQueueFamilyProperties(devices[i], &queue_count, NULL);
     if (queue_count == 0) continue;
@@ -723,8 +781,15 @@ static int nybler_vk_pick_physical_device(NyblerVulkanContext *context, NyblerSu
     vkGetPhysicalDeviceQueueFamilyProperties(devices[i], &queue_count, queues);
     for (q = 0; q < queue_count; ++q) {
       VkBool32 present_support = VK_FALSE;
-      if ((queues[q].queueFlags & VK_QUEUE_GRAPHICS_BIT) && graphics == UINT32_MAX) {
+      if ((queues[q].queueFlags & VK_QUEUE_GRAPHICS_BIT) &&
+          graphics == UINT32_MAX) {
         graphics = q;
+      }
+      /* A single queue family keeps compute and transfer barriers simple. */
+      if ((queues[q].queueFlags & VK_QUEUE_GRAPHICS_BIT) &&
+          (queues[q].queueFlags & VK_QUEUE_COMPUTE_BIT) &&
+          graphics_compute == UINT32_MAX) {
+        graphics_compute = q;
       }
       if (context->surface) {
         vkGetPhysicalDeviceSurfaceSupportKHR(devices[i], q, context->surface, &present_support);
@@ -733,10 +798,13 @@ static int nybler_vk_pick_physical_device(NyblerVulkanContext *context, NyblerSu
     }
     free(queues);
 
-    if (graphics != UINT32_MAX && (!context->surface || present != UINT32_MAX)) {
+    selected = graphics_compute != UINT32_MAX ? graphics_compute : graphics;
+    if (selected != UINT32_MAX && (!context->surface || present != UINT32_MAX)) {
       context->physical_device = devices[i];
-      context->graphics_queue_family = graphics;
-      context->present_queue_family = context->surface ? present : graphics;
+      context->graphics_queue_family = selected;
+      context->present_queue_family = context->surface ? present : selected;
+      context->compute_queue_family = selected;
+      context->compute_supported = graphics_compute != UINT32_MAX;
       vkGetPhysicalDeviceMemoryProperties(devices[i], &context->memory_properties);
       free(devices);
       return 1;
@@ -1312,7 +1380,8 @@ NyblerResult nybler_vulkan_create_bind_group_layout(NyblerDevice *device, Nybler
     bindings[i].binding = layout->entries[i].binding;
     bindings[i].descriptorType = nybler_vk_descriptor_type(layout->entries[i].binding_type);
     bindings[i].descriptorCount = 1;
-    bindings[i].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    bindings[i].stageFlags = VK_SHADER_STAGE_VERTEX_BIT |
+      VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
   }
 
   memset(&info, 0, sizeof(info));
@@ -1693,6 +1762,93 @@ void nybler_vulkan_destroy_pipeline(NyblerRenderPipeline *pipeline) {
   pipeline->backend = NULL;
 }
 
+NyblerResult nybler_vulkan_create_compute_pipeline(
+  NyblerDevice *device,
+  NyblerComputePipeline *pipeline
+) {
+  NyblerVulkanContext *context = nybler_vk_context(device);
+  NyblerVulkanComputePipeline *vkp;
+  VkShaderModuleCreateInfo module_info;
+  VkPipelineLayoutCreateInfo layout_info;
+  VkDescriptorSetLayout set_layouts[1];
+  VkComputePipelineCreateInfo pipeline_info;
+  VkResult vr;
+
+  if (!device || !pipeline || !pipeline->module) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (!context) return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+  if (!context->compute_supported) return NYBLER_ERROR_UNSUPPORTED;
+  if (pipeline->module->code_size == 0 ||
+      pipeline->module->code_size % sizeof(uint32_t) != 0) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+
+  vkp = (NyblerVulkanComputePipeline *)calloc(1, sizeof(*vkp));
+  if (!vkp) return NYBLER_ERROR_OUT_OF_MEMORY;
+
+  memset(&layout_info, 0, sizeof(layout_info));
+  layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+  if (pipeline->layout && pipeline->layout->backend) {
+    NyblerVulkanBindGroupLayout *vkl =
+      (NyblerVulkanBindGroupLayout *)pipeline->layout->backend;
+    set_layouts[0] = vkl->set_layout;
+    layout_info.setLayoutCount = 1;
+    layout_info.pSetLayouts = set_layouts;
+  }
+  vr = vkCreatePipelineLayout(context->device, &layout_info, NULL, &vkp->layout);
+  if (vr != VK_SUCCESS) {
+    free(vkp);
+    return nybler_vk_result(vr);
+  }
+
+  memset(&module_info, 0, sizeof(module_info));
+  module_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+  module_info.codeSize = pipeline->module->code_size;
+  module_info.pCode = (const uint32_t *)pipeline->module->code;
+  vr = vkCreateShaderModule(context->device, &module_info, NULL, &vkp->module);
+  if (vr != VK_SUCCESS) {
+    vkDestroyPipelineLayout(context->device, vkp->layout, NULL);
+    free(vkp);
+    return nybler_vk_result(vr);
+  }
+
+  memset(&pipeline_info, 0, sizeof(pipeline_info));
+  pipeline_info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+  pipeline_info.layout = vkp->layout;
+  pipeline_info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+  pipeline_info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+  pipeline_info.stage.module = vkp->module;
+  pipeline_info.stage.pName = pipeline->entry_point;
+  vr = vkCreateComputePipelines(
+    context->device, VK_NULL_HANDLE, 1, &pipeline_info, NULL, &vkp->pipeline);
+  if (vr != VK_SUCCESS) {
+    vkDestroyShaderModule(context->device, vkp->module, NULL);
+    vkDestroyPipelineLayout(context->device, vkp->layout, NULL);
+    free(vkp);
+    return nybler_vk_result(vr);
+  }
+
+  pipeline->backend = vkp;
+  return NYBLER_OK;
+}
+
+void nybler_vulkan_destroy_compute_pipeline(NyblerComputePipeline *pipeline) {
+  NyblerVulkanContext *context;
+  NyblerVulkanComputePipeline *vkp;
+
+  if (!pipeline || !pipeline->backend) return;
+  context = nybler_vk_context(pipeline->device);
+  vkp = (NyblerVulkanComputePipeline *)pipeline->backend;
+  if (context) {
+    if (vkp->pipeline) vkDestroyPipeline(context->device, vkp->pipeline, NULL);
+    if (vkp->module) vkDestroyShaderModule(context->device, vkp->module, NULL);
+    if (vkp->layout) vkDestroyPipelineLayout(context->device, vkp->layout, NULL);
+  }
+  free(vkp);
+  pipeline->backend = NULL;
+}
+
 static VkAttachmentLoadOp nybler_vk_load_op(NyblerLoadOp op) {
   switch (op) {
   case NYBLER_LOAD_OP_CLEAR: return VK_ATTACHMENT_LOAD_OP_CLEAR;
@@ -1723,7 +1879,11 @@ NyblerResult nybler_vulkan_execute(NyblerDevice *device, size_t command_count, N
   NyblerBuffer *current_vertex_buffer = NULL;
   uint64_t current_vertex_offset = 0;
   uint32_t current_vertex_slot = 0;
+  NyblerVulkanComputePipeline *current_compute_pipeline = NULL;
+  NyblerBindGroup *current_compute_bind_group = NULL;
+  uint32_t current_compute_bind_group_index = 0;
   int in_render_pass = 0;
+  int in_compute_pass = 0;
   VkFramebuffer temp_framebuffer = VK_NULL_HANDLE;
   VkRenderPass temp_render_pass = VK_NULL_HANDLE;
   uint32_t rp_width = 0, rp_height = 0;
@@ -1751,7 +1911,7 @@ NyblerResult nybler_vulkan_execute(NyblerDevice *device, size_t command_count, N
         VkClearValue clear_value;
         VkRenderPassBeginInfo begin_info;
 
-        if (in_render_pass) { result = NYBLER_ERROR_INVALID_ARGUMENT; goto done; }
+        if (in_render_pass || in_compute_pass) { result = NYBLER_ERROR_INVALID_ARGUMENT; goto done; }
         if (command->data.render_pass.attachment_count != 1) { result = NYBLER_ERROR_UNSUPPORTED; goto done; }
         att = &command->data.render_pass.attachments[0];
         tex = att->texture ? (NyblerVulkanTexture *)att->texture->backend : NULL;
@@ -1892,6 +2052,133 @@ NyblerResult nybler_vulkan_execute(NyblerDevice *device, size_t command_count, N
             command->data.draw.first_vertex, command->data.draw.first_instance);
         }
         break;
+      case NYBLER_COMMAND_BEGIN_COMPUTE_PASS:
+        if (in_render_pass || in_compute_pass) {
+          result = NYBLER_ERROR_INVALID_ARGUMENT; goto done;
+        }
+        in_compute_pass = 1;
+        current_compute_pipeline = NULL;
+        current_compute_bind_group = NULL;
+        current_compute_bind_group_index = 0;
+        break;
+      case NYBLER_COMMAND_END_COMPUTE_PASS:
+        if (!in_compute_pass) {
+          result = NYBLER_ERROR_INVALID_ARGUMENT; goto done;
+        }
+        in_compute_pass = 0;
+        current_compute_pipeline = NULL;
+        current_compute_bind_group = NULL;
+        break;
+      case NYBLER_COMMAND_SET_COMPUTE_PIPELINE:
+        current_compute_pipeline = command->data.set_compute_pipeline.pipeline
+          ? (NyblerVulkanComputePipeline *)
+              command->data.set_compute_pipeline.pipeline->backend
+          : NULL;
+        if (!current_compute_pipeline) {
+          result = NYBLER_ERROR_UNSUPPORTED; goto done;
+        }
+        break;
+      case NYBLER_COMMAND_SET_COMPUTE_BIND_GROUP:
+        if (command->data.set_compute_bind_group.index != 0) {
+          result = NYBLER_ERROR_INVALID_ARGUMENT; goto done;
+        }
+        current_compute_bind_group = command->data.set_compute_bind_group.group;
+        current_compute_bind_group_index = 0;
+        break;
+      case NYBLER_COMMAND_DISPATCH: {
+        VkMemoryBarrier barrier;
+
+        if (!in_compute_pass || !current_compute_pipeline) {
+          result = NYBLER_ERROR_INVALID_ARGUMENT; goto done;
+        }
+
+        /* A global memory barrier covers storage buffers and storage images.
+         * A VkBufferMemoryBarrier would require a concrete buffer handle, which
+         * this command stream does not track. Including the compute stage on
+         * the source side also orders consecutive dispatches that touch the
+         * same storage resource. */
+        memset(&barrier, 0, sizeof(barrier));
+        barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        barrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT |
+          VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd,
+          VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT |
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+          0, 1, &barrier, 0, NULL, 0, NULL);
+
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+          current_compute_pipeline->pipeline);
+        if (current_compute_bind_group && current_compute_bind_group->backend) {
+          NyblerVulkanBindGroup *vkg =
+            (NyblerVulkanBindGroup *)current_compute_bind_group->backend;
+          if (vkg->set) {
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+              current_compute_pipeline->layout,
+              current_compute_bind_group_index, 1, &vkg->set, 0, NULL);
+          }
+        }
+        vkCmdDispatch(cmd,
+          command->data.dispatch.workgroup_count_x,
+          command->data.dispatch.workgroup_count_y,
+          command->data.dispatch.workgroup_count_z);
+
+        memset(&barrier, 0, sizeof(barrier));
+        barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(cmd,
+          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+          VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+          0, 1, &barrier, 0, NULL, 0, NULL);
+        break;
+      }
+      case NYBLER_COMMAND_COPY_BUFFER_TO_BUFFER: {
+        NyblerBuffer *source = command->data.copy_buffer_to_buffer.source;
+        NyblerBuffer *destination = command->data.copy_buffer_to_buffer.destination;
+        NyblerVulkanBuffer *vk_source;
+        NyblerVulkanBuffer *vk_destination;
+        VkBufferCopy region;
+
+        if (in_render_pass || in_compute_pass) {
+          result = NYBLER_ERROR_INVALID_ARGUMENT; goto done;
+        }
+        vk_source = source ? (NyblerVulkanBuffer *)source->backend : NULL;
+        vk_destination = destination
+          ? (NyblerVulkanBuffer *)destination->backend : NULL;
+        if (!vk_source || !vk_destination || !destination->data) {
+          result = NYBLER_ERROR_UNSUPPORTED; goto done;
+        }
+
+        if (cmd != VK_NULL_HANDLE) {
+          result = nybler_vk_submit_and_wait(context, cmd);
+          cmd = VK_NULL_HANDLE;
+          if (result != NYBLER_OK) goto done;
+        }
+        result = nybler_vk_begin_single_use(context, &cmd);
+        if (result != NYBLER_OK) goto done;
+        memset(&region, 0, sizeof(region));
+        region.srcOffset =
+          (VkDeviceSize)command->data.copy_buffer_to_buffer.source_offset;
+        region.dstOffset =
+          (VkDeviceSize)command->data.copy_buffer_to_buffer.destination_offset;
+        region.size = (VkDeviceSize)command->data.copy_buffer_to_buffer.size;
+        vkCmdCopyBuffer(cmd, vk_source->buffer, vk_destination->buffer,
+          1, &region);
+        result = nybler_vk_submit_and_wait(context, cmd);
+        cmd = VK_NULL_HANDLE;
+        if (result != NYBLER_OK) goto done;
+
+        result = nybler_vk_readback_buffer(context, vk_destination,
+          (VkDeviceSize)command->data.copy_buffer_to_buffer.destination_offset,
+          destination->data +
+            command->data.copy_buffer_to_buffer.destination_offset,
+          (size_t)command->data.copy_buffer_to_buffer.size);
+        if (result != NYBLER_OK) goto done;
+        result = nybler_vk_begin_single_use(context, &cmd);
+        break;
+      }
       case NYBLER_COMMAND_COPY_TEXTURE_TO_BUFFER: {
         NyblerTexture *src_tex = command->data.copy_texture_to_buffer.source.texture;
         NyblerBuffer *dst_buf = command->data.copy_texture_to_buffer.destination.buffer;
@@ -1905,7 +2192,7 @@ NyblerResult nybler_vulkan_execute(NyblerDevice *device, size_t command_count, N
         void *mapped = NULL;
         uint32_t row;
 
-        if (in_render_pass) { result = NYBLER_ERROR_INVALID_ARGUMENT; goto done; }
+        if (in_render_pass || in_compute_pass) { result = NYBLER_ERROR_INVALID_ARGUMENT; goto done; }
         if (!vktex || !vkdst) { result = NYBLER_ERROR_UNSUPPORTED; goto done; }
         bpp = nybler_vk_bytes_per_pixel(vktex->format);
         if (bpp == 0) { result = NYBLER_ERROR_UNSUPPORTED; goto done; }

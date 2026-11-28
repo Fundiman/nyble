@@ -6,6 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <cctype>
+#include <string>
+
 #import <CoreFoundation/CoreFoundation.h>
 #import <Cocoa/Cocoa.h>
 #import <Metal/Metal.h>
@@ -133,6 +136,34 @@ typedef struct NyblerMetalBindingInfo {
 @implementation NyblerMetalPipelineBox
 - (void)dealloc {
   NYBLER_OBJC_RELEASE(_state);
+  NYBLER_SUPER_DEALLOC();
+}
+@end
+
+@interface NyblerMetalComputePipelineBox : NSObject
+@property (nonatomic, strong) id<MTLComputePipelineState> state;
+@property (nonatomic, assign) NSUInteger threads_x;
+@property (nonatomic, assign) NSUInteger threads_y;
+@property (nonatomic, assign) NSUInteger threads_z;
+@end
+
+@implementation NyblerMetalComputePipelineBox
+- (void)dealloc {
+  NYBLER_OBJC_RELEASE(_state);
+  NYBLER_SUPER_DEALLOC();
+}
+@end
+
+@interface NyblerMetalBufferCopyRecord : NSObject
+@property (nonatomic, strong) id<MTLBuffer> destination_gpu;
+@property (nonatomic, assign) uint8_t *destination_cpu;
+@property (nonatomic, assign) NSUInteger destination_offset;
+@property (nonatomic, assign) NSUInteger size;
+@end
+
+@implementation NyblerMetalBufferCopyRecord
+- (void)dealloc {
+  NYBLER_OBJC_RELEASE(_destination_gpu);
   NYBLER_SUPER_DEALLOC();
 }
 @end
@@ -893,6 +924,156 @@ static NSUInteger nybler_metal_msl_slot(
   }
 }
 
+static std::string nybler_metal_strip_comments(const std::string &text) {
+  std::string result;
+  result.reserve(text.size());
+  bool line_comment = false;
+  bool block_comment = false;
+  for (size_t i = 0; i < text.size(); ++i) {
+    const char value = text[i];
+    const char next = i + 1 < text.size() ? text[i + 1] : '\0';
+    if (line_comment) {
+      if (value == '\n') {
+        result.push_back(value);
+        line_comment = false;
+      }
+      continue;
+    }
+    if (block_comment) {
+      if (value == '*' && next == '/') {
+        block_comment = false;
+        ++i;
+      } else if (value == '\n') {
+        result.push_back(value);
+      }
+      continue;
+    }
+    if (value == '/' && next == '/') {
+      line_comment = true;
+      ++i;
+    } else if (value == '/' && next == '*') {
+      /* Comments separate WGSL tokens; keep a space when removing one. */
+      result.push_back(' ');
+      block_comment = true;
+      ++i;
+    } else {
+      result.push_back(value);
+    }
+  }
+  return result;
+}
+
+static int nybler_metal_is_space(char value) {
+  return std::isspace(static_cast<unsigned char>(value)) != 0;
+}
+
+static int nybler_metal_is_ident(char value) {
+  const unsigned char byte = static_cast<unsigned char>(value);
+  return std::isalnum(byte) != 0 || byte == '_';
+}
+
+/* Threadgroup dimensions come from the compute entry point's
+ * @workgroup_size attribute. WGSL allows attributes in any order, so the
+ * attribute is resolved from the selected function's declaration rather than
+ * from the first compute function in the module. */
+static void nybler_metal_workgroup_size(
+  NyblerShaderModule *module,
+  const char *entry_point,
+  NSUInteger *out_x,
+  NSUInteger *out_y,
+  NSUInteger *out_z
+) {
+  *out_x = 1;
+  *out_y = 1;
+  *out_z = 1;
+  if (!module || !module->source || module->source_size == 0 ||
+      !entry_point || !*entry_point) {
+    return;
+  }
+
+  const std::string text = nybler_metal_strip_comments(std::string(
+    reinterpret_cast<const char *>(module->source), module->source_size));
+  const size_t name_length = std::strlen(entry_point);
+  size_t name = std::string::npos;
+  size_t cursor = 0;
+  while ((cursor = text.find("fn", cursor)) != std::string::npos) {
+    const size_t after_keyword = cursor + 2;
+    if (cursor > 0 && nybler_metal_is_ident(text[cursor - 1])) {
+      cursor += 2;
+      continue;
+    }
+    if (after_keyword >= text.size() ||
+        !nybler_metal_is_space(text[after_keyword])) {
+      cursor += 2;
+      continue;
+    }
+    size_t start = after_keyword;
+    while (start < text.size() && nybler_metal_is_space(text[start])) ++start;
+    if (text.compare(start, name_length, entry_point) != 0) {
+      cursor += 2;
+      continue;
+    }
+    const size_t end = start + name_length;
+    if (end < text.size() && nybler_metal_is_ident(text[end])) {
+      cursor += 2;
+      continue;
+    }
+    name = start;
+    break;
+  }
+  if (name == std::string::npos) return;
+
+  size_t declaration_start = 0;
+  for (size_t i = name; i > 0; --i) {
+    if (text[i - 1] == '}' || text[i - 1] == ';') {
+      declaration_start = i;
+      break;
+    }
+  }
+  const size_t attribute = text.find("@workgroup_size", declaration_start);
+  if (attribute == std::string::npos || attribute > name) return;
+  const size_t open = text.find('(', attribute + 15);
+  if (open == std::string::npos || open > name) return;
+  const size_t close = text.find(')', open + 1);
+  if (close == std::string::npos || close <= open) return;
+
+  const std::string values = text.substr(open + 1, close - open - 1);
+  NSUInteger dimensions[3] = {1, 1, 1};
+  size_t count = 0;
+  size_t position = 0;
+  while (count < 3 && position < values.size()) {
+    const size_t comma = values.find(',', position);
+    const size_t limit = comma == std::string::npos ? values.size() : comma;
+    size_t begin = position;
+    size_t end = limit;
+    while (begin < end && nybler_metal_is_space(values[begin])) ++begin;
+    while (end > begin && nybler_metal_is_space(values[end - 1])) --end;
+
+    if (begin < end && values[begin] >= '0' && values[begin] <= '9') {
+      const std::string token = values.substr(begin, end - begin);
+      char *parse_end = NULL;
+      const unsigned long value = strtoul(token.c_str(), &parse_end, 10);
+      if (parse_end && (*parse_end == 'u' || *parse_end == 'U' ||
+                        *parse_end == 'i' || *parse_end == 'I')) {
+        ++parse_end;
+      }
+      while (parse_end && *parse_end &&
+             nybler_metal_is_space(*parse_end)) {
+        ++parse_end;
+      }
+      if (parse_end && *parse_end == '\0' && value > 0) {
+        dimensions[count] = (NSUInteger)value;
+      }
+    }
+    ++count;
+    if (comma == std::string::npos) break;
+    position = comma + 1;
+  }
+  *out_x = dimensions[0];
+  *out_y = dimensions[1];
+  *out_z = dimensions[2];
+}
+
 static NyblerResult nybler_metal_translate(
   NyblerShaderModule *module,
   const char *entry_point,
@@ -1119,6 +1300,109 @@ void nybler_metal_destroy_pipeline(NyblerRenderPipeline *pipeline) {
   pipeline->backend = NULL;
 }
 
+NyblerResult nybler_metal_create_compute_pipeline(
+  NyblerDevice *device,
+  NyblerComputePipeline *pipeline
+) {
+  NyblerShaderBinding *bindings = NULL;
+  NSString *source = nil;
+  NSError *compile_error = nil;
+  id<MTLLibrary> library = nil;
+  id<MTLFunction> function = nil;
+  id<MTLComputePipelineState> state = nil;
+  NyblerMetalComputePipelineBox *box = nil;
+  size_t binding_count = 0;
+  NyblerResult result = NYBLER_OK;
+
+  if (!pipeline || !pipeline->module || !pipeline->entry_point) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  NyblerMetalContextImpl *context = nybler_metal_context(
+    device ? device : pipeline->device);
+  if (!context || !context.device) return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+
+  const NyblerBindGroupLayout *layout = pipeline->layout;
+  if (layout && layout->entry_count) {
+    bindings = (NyblerShaderBinding *)calloc(
+      layout->entry_count, sizeof(NyblerShaderBinding));
+    if (!bindings) return NYBLER_ERROR_OUT_OF_MEMORY;
+    binding_count = layout->entry_count;
+    for (size_t i = 0; i < binding_count; ++i) {
+      const NyblerBindGroupLayoutEntry *entry = &layout->entries[i];
+      if (entry->binding == UINT32_MAX) {
+        free(bindings);
+        return NYBLER_ERROR_UNSUPPORTED;
+      }
+      bindings[i].group = 0;
+      bindings[i].binding = entry->binding;
+      bindings[i].slot = (uint32_t)nybler_metal_msl_slot(
+        entry->binding, entry->binding_type);
+      bindings[i].type = entry->binding_type;
+    }
+  }
+
+  result = nybler_metal_translate(
+    pipeline->module, pipeline->entry_point, bindings, binding_count, &source);
+  free(bindings);
+  if (result != NYBLER_OK) goto fail;
+
+  library = [context.device newLibraryWithSource:source
+                                         options:nil
+                                           error:&compile_error];
+  if (!library) {
+    fprintf(stderr, "nybler metal compute MSL: %s\n",
+      [[compile_error localizedDescription] UTF8String]);
+    result = NYBLER_ERROR_UNSUPPORTED;
+    goto fail;
+  }
+  function = [library newFunctionWithName:
+    [NSString stringWithUTF8String:pipeline->entry_point]];
+  if (!function) {
+    result = NYBLER_ERROR_UNSUPPORTED;
+    goto fail;
+  }
+  compile_error = nil;
+  state = [context.device newComputePipelineStateWithFunction:function
+                                                       error:&compile_error];
+  if (!state) {
+    fprintf(stderr, "nybler metal compute pipeline: %s\n",
+      [[compile_error localizedDescription] UTF8String]);
+    result = NYBLER_ERROR_UNSUPPORTED;
+    goto fail;
+  }
+
+  box = [NyblerMetalComputePipelineBox alloc];
+  if (!box) {
+    result = NYBLER_ERROR_OUT_OF_MEMORY;
+    goto fail;
+  }
+  box = [box init];
+  if (!box) {
+    NYBLER_OBJC_RELEASE(box);
+    result = NYBLER_ERROR_OUT_OF_MEMORY;
+    goto fail;
+  }
+  box.state = state;
+  nybler_metal_workgroup_size(pipeline->module, pipeline->entry_point,
+    &box.threads_x, &box.threads_y, &box.threads_z);
+  pipeline->backend = NYBLER_RETAIN_TO_VOID(box);
+  result = NYBLER_OK;
+
+fail:
+  NYBLER_OBJC_RELEASE(box);
+  NYBLER_OBJC_RELEASE(state);
+  NYBLER_OBJC_RELEASE(function);
+  NYBLER_OBJC_RELEASE(library);
+  NYBLER_OBJC_RELEASE(source);
+  return result;
+}
+
+void nybler_metal_destroy_compute_pipeline(NyblerComputePipeline *pipeline) {
+  if (!pipeline || !pipeline->backend) return;
+  NYBLER_RELEASE_VOID(pipeline->backend);
+  pipeline->backend = NULL;
+}
+
 /* ---- Execution ----------------------------------------------------------- */
 
 static void nybler_metal_bind_group(
@@ -1163,6 +1447,97 @@ static void nybler_metal_bind_group(
         break;
     }
   }
+}
+
+static void nybler_metal_bind_compute_group(
+  id<MTLComputeCommandEncoder> encoder,
+  NyblerMetalGroupBox *group
+) {
+  if (!encoder || !group) return;
+  for (NyblerMetalBoundResource *resource in group.resources) {
+    uint32_t visibility = resource.visibility;
+    int to_compute = visibility == 0 ||
+      (visibility & NYBLER_SHADER_STAGE_COMPUTE);
+    if (!to_compute) continue;
+
+    NSUInteger index = (NSUInteger)resource.binding + 1u;
+    switch (resource.type) {
+      case NYBLER_BINDING_TYPE_UNIFORM_BUFFER:
+      case NYBLER_BINDING_TYPE_STORAGE_BUFFER:
+      case NYBLER_BINDING_TYPE_READ_ONLY_STORAGE_BUFFER:
+        [encoder setBuffer:resource.buffer offset:resource.offset atIndex:index];
+        break;
+      case NYBLER_BINDING_TYPE_TEXTURE:
+      case NYBLER_BINDING_TYPE_STORAGE_TEXTURE:
+        index = (NSUInteger)resource.binding;
+        [encoder setTexture:resource.texture atIndex:index];
+        break;
+      case NYBLER_BINDING_TYPE_SAMPLER:
+      case NYBLER_BINDING_TYPE_COMPARISON_SAMPLER:
+        index = (NSUInteger)resource.binding;
+        [encoder setSamplerState:resource.sampler atIndex:index];
+        break;
+      default:
+        break;
+    }
+  }
+}
+
+static NyblerResult nybler_metal_encode_buffer_copy(
+  NyblerMetalContextImpl *context,
+  id<MTLCommandBuffer> command_buffer,
+  const NyblerCommand *command,
+  NSMutableArray *pending
+) {
+  NyblerBuffer *source_buffer = command->data.copy_buffer_to_buffer.source;
+  NyblerBuffer *destination_buffer =
+    command->data.copy_buffer_to_buffer.destination;
+  uint64_t source_offset = command->data.copy_buffer_to_buffer.source_offset;
+  uint64_t destination_offset =
+    command->data.copy_buffer_to_buffer.destination_offset;
+  uint64_t size = command->data.copy_buffer_to_buffer.size;
+  if (!source_buffer || !source_buffer->backend || !destination_buffer ||
+      !destination_buffer->backend || !destination_buffer->data || size == 0) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+
+  NyblerMetalBufferBox *source_box = NYBLER_BORROW_FROM_VOID(
+    NyblerMetalBufferBox *, source_buffer->backend);
+  NyblerMetalBufferBox *destination_box = NYBLER_BORROW_FROM_VOID(
+    NyblerMetalBufferBox *, destination_buffer->backend);
+  id<MTLBuffer> source = source_box.buffer;
+  id<MTLBuffer> destination = destination_box.buffer;
+  if (!source || !destination) return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+  if (source_offset > source.length || size > source.length - source_offset ||
+      destination_offset > destination.length ||
+      size > destination.length - destination_offset) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (size > (uint64_t)NSUIntegerMax) return NYBLER_ERROR_INVALID_ARGUMENT;
+
+  id<MTLBlitCommandEncoder> blit = [command_buffer blitCommandEncoder];
+  if (!blit) return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+  [blit copyFromBuffer:source
+          sourceOffset:(NSUInteger)source_offset
+              toBuffer:destination
+     destinationOffset:(NSUInteger)destination_offset
+                  size:(NSUInteger)size];
+  [blit endEncoding];
+
+  NyblerMetalBufferCopyRecord *record = [NyblerMetalBufferCopyRecord alloc];
+  if (!record) return NYBLER_ERROR_OUT_OF_MEMORY;
+  record = [record init];
+  if (!record) {
+    NYBLER_OBJC_RELEASE(record);
+    return NYBLER_ERROR_OUT_OF_MEMORY;
+  }
+  record.destination_gpu = destination;
+  record.destination_cpu = destination_buffer->data + destination_offset;
+  record.destination_offset = (NSUInteger)destination_offset;
+  record.size = (NSUInteger)size;
+  [pending addObject:record];
+  NYBLER_OBJC_RELEASE(record);
+  return NYBLER_OK;
 }
 
 static NyblerResult nybler_metal_encode_copy(
@@ -1261,7 +1636,21 @@ static void nybler_metal_discard_copies(NSMutableArray *pending) {
 }
 
 static NyblerResult nybler_metal_compact_copies(NSMutableArray *pending) {
-  for (NyblerMetalCopyRecord *record in pending) {
+  for (id item in pending) {
+    if ([item isKindOfClass:[NyblerMetalBufferCopyRecord class]]) {
+      NyblerMetalBufferCopyRecord *record =
+        (NyblerMetalBufferCopyRecord *)item;
+      const uint8_t *source = (const uint8_t *)record.destination_gpu.contents;
+      if (!source || !record.destination_cpu) {
+        return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+      }
+      memcpy(record.destination_cpu,
+             source + record.destination_offset,
+             record.size);
+      continue;
+    }
+
+    NyblerMetalCopyRecord *record = (NyblerMetalCopyRecord *)item;
     const uint8_t *source = (const uint8_t *)record.temporary.contents;
     uint8_t *destination = record.destination_cpu;
     if (!source || !destination) return NYBLER_ERROR_BACKEND_UNAVAILABLE;
@@ -1296,8 +1685,11 @@ NyblerResult nybler_metal_execute(
   if (!command_buffer) return NYBLER_ERROR_BACKEND_UNAVAILABLE;
 
   id<MTLRenderCommandEncoder> encoder = nil;
+  id<MTLComputeCommandEncoder> compute_encoder = nil;
   NyblerMetalPipelineBox *pipeline_box = nil;
+  NyblerMetalComputePipelineBox *compute_pipeline_box = nil;
   NyblerMetalGroupBox *group_box = nil;
+  NyblerMetalGroupBox *compute_group_box = nil;
   NyblerMetalBufferBox *vertex_box = nil;
   NSUInteger vertex_offset = 0;
   MTLPrimitiveType primitive = MTLPrimitiveTypeTriangle;
@@ -1307,12 +1699,20 @@ NyblerResult nybler_metal_execute(
   MTLStoreAction pass_store = MTLStoreActionStore;
   int pass_valid = 0;
   int pass_reopened = 0;
+  int compute_pass_valid = 0;
   NyblerResult result = NYBLER_OK;
 
   auto end_encoder = [&encoder]() {
     if (encoder) {
       [encoder endEncoding];
       encoder = nil;
+    }
+  };
+
+  auto end_compute_encoder = [&compute_encoder]() {
+    if (compute_encoder) {
+      [compute_encoder endEncoding];
+      compute_encoder = nil;
     }
   };
 
@@ -1364,7 +1764,11 @@ NyblerResult nybler_metal_execute(
             &command->data.render_pass.attachments[0];
           NyblerMetalTextureBox *box = NYBLER_BORROW_FROM_VOID(
             NyblerMetalTextureBox *, attachment->texture->backend);
+          end_compute_encoder();
           end_encoder();
+          compute_pass_valid = 0;
+          compute_pipeline_box = nil;
+          compute_group_box = nil;
           pass_texture = box.texture;
           if (!pass_texture) {
             result = NYBLER_ERROR_BACKEND_UNAVAILABLE;
@@ -1449,7 +1853,92 @@ NyblerResult nybler_metal_execute(
           break;
         }
 
+        case NYBLER_COMMAND_BEGIN_COMPUTE_PASS:
+          if (pass_valid || compute_pass_valid) {
+            result = NYBLER_ERROR_INVALID_ARGUMENT;
+            break;
+          }
+          end_encoder();
+          compute_pass_valid = 1;
+          compute_pipeline_box = nil;
+          compute_group_box = nil;
+          break;
+
+        case NYBLER_COMMAND_SET_COMPUTE_PIPELINE: {
+          NyblerComputePipeline *pipeline =
+            command->data.set_compute_pipeline.pipeline;
+          if (!pipeline || !pipeline->backend) {
+            result = NYBLER_ERROR_UNSUPPORTED;
+            break;
+          }
+          compute_pipeline_box = NYBLER_BORROW_FROM_VOID(
+            NyblerMetalComputePipelineBox *, pipeline->backend);
+          break;
+        }
+
+        case NYBLER_COMMAND_SET_COMPUTE_BIND_GROUP: {
+          NyblerBindGroup *group = command->data.set_compute_bind_group.group;
+          if (command->data.set_compute_bind_group.index != 0) {
+            result = NYBLER_ERROR_INVALID_ARGUMENT;
+            break;
+          }
+          if (!group || !group->backend) {
+            result = NYBLER_ERROR_UNSUPPORTED;
+            break;
+          }
+          compute_group_box = NYBLER_BORROW_FROM_VOID(
+            NyblerMetalGroupBox *, group->backend);
+          break;
+        }
+
+        case NYBLER_COMMAND_DISPATCH:
+          if (!compute_pass_valid || !compute_pipeline_box ||
+              !compute_pipeline_box.state) {
+            result = NYBLER_ERROR_INVALID_ARGUMENT;
+            break;
+          }
+          if (!compute_encoder) {
+            compute_encoder = [command_buffer computeCommandEncoder];
+            if (!compute_encoder) {
+              result = NYBLER_ERROR_BACKEND_UNAVAILABLE;
+              break;
+            }
+          }
+          [compute_encoder setComputePipelineState:compute_pipeline_box.state];
+          nybler_metal_bind_compute_group(compute_encoder, compute_group_box);
+          [compute_encoder
+            dispatchThreadgroups:MTLSizeMake(
+              command->data.dispatch.workgroup_count_x,
+              command->data.dispatch.workgroup_count_y,
+              command->data.dispatch.workgroup_count_z)
+            threadsPerThreadgroup:MTLSizeMake(
+              compute_pipeline_box.threads_x,
+              compute_pipeline_box.threads_y,
+              compute_pipeline_box.threads_z)];
+          break;
+
+        case NYBLER_COMMAND_END_COMPUTE_PASS:
+          if (!compute_pass_valid) {
+            result = NYBLER_ERROR_INVALID_ARGUMENT;
+            break;
+          }
+          end_compute_encoder();
+          compute_pass_valid = 0;
+          compute_pipeline_box = nil;
+          compute_group_box = nil;
+          break;
+
+        case NYBLER_COMMAND_COPY_BUFFER_TO_BUFFER:
+          end_compute_encoder();
+          end_encoder();
+          /* If a draw follows without a new pass, reopening must not clear. */
+          pass_reopened = 1;
+          result = nybler_metal_encode_buffer_copy(
+            context, command_buffer, command, context.pending_copies);
+          break;
+
         case NYBLER_COMMAND_COPY_TEXTURE_TO_BUFFER:
+          end_compute_encoder();
           end_encoder();
           /* If a draw follows without a new pass, reopening must not clear. */
           pass_reopened = 1;
@@ -1458,6 +1947,10 @@ NyblerResult nybler_metal_execute(
           break;
 
         case NYBLER_COMMAND_END_RENDER_PASS:
+          if (compute_pass_valid) {
+            result = NYBLER_ERROR_INVALID_ARGUMENT;
+            break;
+          }
           end_encoder();
           pass_valid = 0;
           pass_texture = nil;
@@ -1470,6 +1963,7 @@ NyblerResult nybler_metal_execute(
     }
   }
 
+  end_compute_encoder();
   end_encoder();
   if (result == NYBLER_OK) {
     [command_buffer commit];

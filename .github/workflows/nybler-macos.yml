@@ -293,6 +293,10 @@ jobs:
             (NyblerDevice *, NyblerRenderPipeline *))
           NYBLER_STUB_VOID(nybler_vulkan_destroy_pipeline,
             (NyblerRenderPipeline *))
+          NYBLER_STUB_RESULT(nybler_vulkan_create_compute_pipeline,
+            (NyblerDevice *, NyblerComputePipeline *))
+          NYBLER_STUB_VOID(nybler_vulkan_destroy_compute_pipeline,
+            (NyblerComputePipeline *))
           NYBLER_STUB_RESULT(nybler_vulkan_execute,
             (NyblerDevice *, size_t, NyblerCommandBuffer *const *))
           NYBLER_STUB_RESULT(nybler_vulkan_surface_current_texture,

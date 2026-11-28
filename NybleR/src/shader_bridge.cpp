@@ -14,6 +14,8 @@
 #include "src/tint/lang/msl/writer/writer.h"
 #include "src/tint/lang/spirv/validate/validate.h"
 #include "src/tint/lang/spirv/writer/writer.h"
+#include "src/tint/lang/wgsl/ast/identifier.h"
+#include "src/tint/lang/wgsl/ast/module.h"
 #include "src/tint/lang/wgsl/ast/transform/manager.h"
 #include "src/tint/lang/wgsl/ast/transform/renamer.h"
 #include "src/tint/lang/wgsl/reader/reader.h"
@@ -447,6 +449,31 @@ NyblerResult TranslateMsl(
   tint::Source::File file("nybler.wgsl", text);
   tint::wgsl::reader::Options options;
   options.allowed_features = tint::wgsl::AllowedFeatures::Everything();
+
+  /* Validate the requested entry point against WGSL declarations rather than
+   * looking for its text in the generated MSL, which would accept comments or
+   * unrelated identifiers. */
+  auto program = tint::wgsl::reader::Parse(&file, options);
+  if (!program.IsValid()) {
+    SetError(out_error, program.Diagnostics().Str());
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (entry_point && *entry_point) {
+    bool found = false;
+    for (const auto *function : program.AST().Functions()) {
+      if (function && function->IsEntryPoint() && function->name &&
+          function->name->symbol.Name() == entry_point) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      SetError(out_error, "WGSL module has no entry point named '" +
+                            std::string(entry_point) + "'");
+      return NYBLER_ERROR_INVALID_ARGUMENT;
+    }
+  }
+
   auto ir = tint::wgsl::reader::WgslToIR(&file, options);
   if (ir != tint::Success) {
     SetError(out_error, ir.Failure().reason.Str());
@@ -489,11 +516,6 @@ NyblerResult TranslateMsl(
   auto output = tint::msl::writer::Generate(ir.Get(), msl_options);
   if (output != tint::Success) {
     SetError(out_error, output.Failure().reason.Str());
-    return NYBLER_ERROR_INVALID_ARGUMENT;
-  }
-  if (entry_point && *entry_point &&
-      output->msl.find(entry_point) == std::string::npos) {
-    SetError(out_error, "MSL output does not contain the requested entry point");
     return NYBLER_ERROR_INVALID_ARGUMENT;
   }
   uint8_t *code = CopyBytes(output->msl.data(), output->msl.size());

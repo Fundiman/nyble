@@ -24,6 +24,8 @@ void nybler_internal_free_commands(NyblerCommand *commands, size_t count) {
     if (commands[i].kind == NYBLER_COMMAND_BEGIN_RENDER_PASS) {
       free(commands[i].data.render_pass.attachments);
       free(commands[i].data.render_pass.label);
+    } else if (commands[i].kind == NYBLER_COMMAND_BEGIN_COMPUTE_PASS) {
+      free(commands[i].data.compute_pass.label);
     }
   }
   free(commands);
@@ -36,6 +38,19 @@ static int nybler_in_range(uint32_t value, uint32_t first, uint32_t last) {
 static int nybler_buffer_fits(const NyblerBuffer *buffer, uint64_t offset, uint64_t size) {
   if (!buffer || offset > buffer->size) return 0;
   return size <= buffer->size - offset;
+}
+
+static int nybler_buffer_ranges_overlap(
+  uint64_t first_offset,
+  uint64_t first_size,
+  uint64_t second_offset,
+  uint64_t second_size
+) {
+  if (first_size == 0 || second_size == 0) return 0;
+  if (first_offset <= second_offset) {
+    return second_offset - first_offset < first_size;
+  }
+  return first_offset - second_offset < second_size;
 }
 
 static uint32_t nybler_vertex_format_size(NyblerVertexFormat format) {
@@ -546,6 +561,68 @@ void nybler_render_pipeline_release(NyblerRenderPipeline *pipeline) {
   free(pipeline);
 }
 
+NyblerResult nybler_device_create_compute_pipeline(
+  NyblerDevice *device,
+  const NyblerComputePipelineDescriptor *descriptor,
+  NyblerComputePipeline **out_pipeline
+) {
+  NyblerComputePipeline *pipeline;
+  NyblerResult result;
+  size_t i;
+  int compute_visible = 0;
+
+  if (!device || !descriptor || !out_pipeline) return NYBLER_ERROR_INVALID_ARGUMENT;
+  *out_pipeline = NULL;
+  if (!descriptor->module || !descriptor->entry_point ||
+      !*descriptor->entry_point) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (descriptor->module->format != NYBLER_SHADER_FORMAT_SPIRV) {
+    return NYBLER_ERROR_UNSUPPORTED;
+  }
+  if (descriptor->layout) {
+    for (i = 0; i < descriptor->layout->entry_count; ++i) {
+      if (descriptor->layout->entries[i].visibility &
+          NYBLER_SHADER_STAGE_COMPUTE) {
+        compute_visible = 1;
+        break;
+      }
+    }
+    if (!compute_visible) return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+
+  pipeline = (NyblerComputePipeline *)calloc(1, sizeof(*pipeline));
+  if (!pipeline) return NYBLER_ERROR_OUT_OF_MEMORY;
+  pipeline->entry_point =
+    nybler_internal_duplicate_string(descriptor->entry_point);
+  if (descriptor->label) {
+    pipeline->label = nybler_internal_duplicate_string(descriptor->label);
+  }
+  if (!pipeline->entry_point || (descriptor->label && !pipeline->label)) {
+    nybler_compute_pipeline_release(pipeline);
+    return NYBLER_ERROR_OUT_OF_MEMORY;
+  }
+
+  pipeline->device = device;
+  pipeline->module = descriptor->module;
+  pipeline->layout = descriptor->layout;
+  result = nybler_backend_create_compute_pipeline(device, pipeline);
+  if (result != NYBLER_OK) {
+    nybler_compute_pipeline_release(pipeline);
+    return result;
+  }
+  *out_pipeline = pipeline;
+  return NYBLER_OK;
+}
+
+void nybler_compute_pipeline_release(NyblerComputePipeline *pipeline) {
+  if (!pipeline) return;
+  nybler_backend_destroy_compute_pipeline(pipeline);
+  free(pipeline->label);
+  free(pipeline->entry_point);
+  free(pipeline);
+}
+
 static NyblerResult nybler_encoder_reserve(NyblerCommandEncoder *encoder) {
   NyblerCommand *grown;
   size_t capacity;
@@ -573,6 +650,12 @@ static NyblerResult nybler_encoder_append(
   if (result != NYBLER_OK) return result;
   encoder->commands[encoder->command_count++] = *command;
   return NYBLER_OK;
+}
+
+static int nybler_encoder_has_active_pass(const NyblerCommandEncoder *encoder) {
+  if (!encoder) return 0;
+  return (encoder->active_pass && !encoder->active_pass->ended) ||
+         (encoder->active_compute_pass && !encoder->active_compute_pass->ended);
 }
 
 static void nybler_free_render_pass_command(NyblerCommand *command) {
@@ -607,7 +690,7 @@ NyblerResult nybler_command_encoder_begin_render_pass(
 
   if (!encoder || !descriptor || !out_pass) return NYBLER_ERROR_INVALID_ARGUMENT;
   *out_pass = NULL;
-  if (encoder->active_pass && !encoder->active_pass->ended) {
+  if (nybler_encoder_has_active_pass(encoder)) {
     return NYBLER_ERROR_INVALID_ARGUMENT;
   }
   if (descriptor->color_attachment_count == 0 || !descriptor->color_attachments) {
@@ -666,24 +749,42 @@ NyblerResult nybler_command_encoder_begin_render_pass(
   return NYBLER_OK;
 }
 
-static NyblerResult nybler_append_pass_command(
-  NyblerRenderPassEncoder *pass,
+static NyblerResult nybler_append_encoder_command(
+  NyblerCommandEncoder *encoder,
   NyblerCommandKind kind,
   const NyblerCommand *command
 ) {
-  NyblerCommandEncoder *encoder;
   NyblerResult result;
 
-  if (!pass || pass->ended || !pass->encoder) {
-    return NYBLER_ERROR_INVALID_ARGUMENT;
-  }
-  encoder = pass->encoder;
+  if (!encoder) return NYBLER_ERROR_INVALID_ARGUMENT;
   result = nybler_encoder_reserve(encoder);
   if (result != NYBLER_OK) return result;
   encoder->commands[encoder->command_count] = *command;
   encoder->commands[encoder->command_count].kind = kind;
   encoder->command_count++;
   return NYBLER_OK;
+}
+
+static NyblerResult nybler_append_pass_command(
+  NyblerRenderPassEncoder *pass,
+  NyblerCommandKind kind,
+  const NyblerCommand *command
+) {
+  if (!pass || pass->ended || !pass->encoder) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  return nybler_append_encoder_command(pass->encoder, kind, command);
+}
+
+static NyblerResult nybler_append_compute_pass_command(
+  NyblerComputePassEncoder *pass,
+  NyblerCommandKind kind,
+  const NyblerCommand *command
+) {
+  if (!pass || pass->ended || !pass->encoder) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  return nybler_append_encoder_command(pass->encoder, kind, command);
 }
 
 void nybler_render_pass_set_pipeline(
@@ -752,6 +853,141 @@ void nybler_render_pass_draw(
   (void)nybler_append_pass_command(pass, NYBLER_COMMAND_DRAW, &command);
 }
 
+NyblerResult nybler_command_encoder_begin_compute_pass(
+  NyblerCommandEncoder *encoder,
+  const NyblerComputePassDescriptor *descriptor,
+  NyblerComputePassEncoder **out_pass
+) {
+  NyblerCommand command;
+  NyblerComputePassEncoder *pass;
+
+  if (!encoder || !descriptor || !out_pass) return NYBLER_ERROR_INVALID_ARGUMENT;
+  *out_pass = NULL;
+  if (nybler_encoder_has_active_pass(encoder)) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+
+  memset(&command, 0, sizeof(command));
+  command.kind = NYBLER_COMMAND_BEGIN_COMPUTE_PASS;
+  if (descriptor->label) {
+    command.data.compute_pass.label =
+      nybler_internal_duplicate_string(descriptor->label);
+    if (!command.data.compute_pass.label) return NYBLER_ERROR_OUT_OF_MEMORY;
+  }
+  if (nybler_encoder_append(encoder, &command) != NYBLER_OK) {
+    free(command.data.compute_pass.label);
+    return NYBLER_ERROR_OUT_OF_MEMORY;
+  }
+
+  free(encoder->active_compute_pass);
+  encoder->active_compute_pass = (NyblerComputePassEncoder *)calloc(
+    1, sizeof(*encoder->active_compute_pass));
+  if (!encoder->active_compute_pass) {
+    encoder->command_count--;
+    free(command.data.compute_pass.label);
+    return NYBLER_ERROR_OUT_OF_MEMORY;
+  }
+  encoder->active_compute_pass->encoder = encoder;
+  encoder->active_compute_pass->ended = 0;
+  *out_pass = encoder->active_compute_pass;
+  return NYBLER_OK;
+}
+
+void nybler_compute_pass_set_pipeline(
+  NyblerComputePassEncoder *pass,
+  NyblerComputePipeline *pipeline
+) {
+  NyblerCommand command;
+
+  if (!pipeline) return;
+  memset(&command, 0, sizeof(command));
+  command.data.set_compute_pipeline.pipeline = pipeline;
+  (void)nybler_append_compute_pass_command(
+    pass, NYBLER_COMMAND_SET_COMPUTE_PIPELINE, &command);
+}
+
+void nybler_compute_pass_set_bind_group(
+  NyblerComputePassEncoder *pass,
+  uint32_t index,
+  NyblerBindGroup *group
+) {
+  NyblerCommand command;
+
+  /* The compute pipeline descriptor exposes one bind group layout, so only
+   * group 0 has a descriptor set on Vulkan or an argument table on Metal. */
+  if (index != 0 || !group) return;
+  memset(&command, 0, sizeof(command));
+  command.data.set_compute_bind_group.index = index;
+  command.data.set_compute_bind_group.group = group;
+  (void)nybler_append_compute_pass_command(
+    pass, NYBLER_COMMAND_SET_COMPUTE_BIND_GROUP, &command);
+}
+
+void nybler_compute_pass_dispatch(
+  NyblerComputePassEncoder *pass,
+  uint32_t workgroup_count_x,
+  uint32_t workgroup_count_y,
+  uint32_t workgroup_count_z
+) {
+  NyblerCommand command;
+
+  if (!workgroup_count_x || !workgroup_count_y || !workgroup_count_z) return;
+  memset(&command, 0, sizeof(command));
+  command.data.dispatch.workgroup_count_x = workgroup_count_x;
+  command.data.dispatch.workgroup_count_y = workgroup_count_y;
+  command.data.dispatch.workgroup_count_z = workgroup_count_z;
+  (void)nybler_append_compute_pass_command(
+    pass, NYBLER_COMMAND_DISPATCH, &command);
+}
+
+void nybler_compute_pass_end(NyblerComputePassEncoder *pass) {
+  NyblerCommand command;
+
+  if (!pass || pass->ended || !pass->encoder) return;
+  memset(&command, 0, sizeof(command));
+  if (nybler_append_compute_pass_command(
+        pass, NYBLER_COMMAND_END_COMPUTE_PASS, &command) != NYBLER_OK) {
+    return;
+  }
+  pass->ended = 1;
+}
+
+NyblerResult nybler_command_encoder_copy_buffer_to_buffer(
+  NyblerCommandEncoder *encoder,
+  const NyblerBufferCopyDescriptor *copy
+) {
+  NyblerCommand command;
+
+  if (!encoder || !copy) return NYBLER_ERROR_INVALID_ARGUMENT;
+  if (nybler_encoder_has_active_pass(encoder)) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (!copy->source || !copy->destination || copy->size == 0 ||
+      !(copy->source->usage & NYBLER_BUFFER_USAGE_COPY_SRC) ||
+      !(copy->destination->usage & NYBLER_BUFFER_USAGE_COPY_DST) ||
+      !nybler_buffer_fits(copy->source, copy->source_offset, copy->size) ||
+      !nybler_buffer_fits(copy->destination, copy->destination_offset,
+                          copy->size)) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (copy->source == copy->destination &&
+      nybler_buffer_ranges_overlap(
+        copy->source_offset, copy->size,
+        copy->destination_offset, copy->size)) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+
+  memset(&command, 0, sizeof(command));
+  command.kind = NYBLER_COMMAND_COPY_BUFFER_TO_BUFFER;
+  command.data.copy_buffer_to_buffer.source = copy->source;
+  command.data.copy_buffer_to_buffer.source_offset = copy->source_offset;
+  command.data.copy_buffer_to_buffer.destination = copy->destination;
+  command.data.copy_buffer_to_buffer.destination_offset =
+    copy->destination_offset;
+  command.data.copy_buffer_to_buffer.size = copy->size;
+  return nybler_encoder_append(encoder, &command);
+}
+
 NyblerResult nybler_command_encoder_copy_texture_to_buffer(
   NyblerCommandEncoder *encoder,
   const NyblerImageCopyTexture *source,
@@ -767,7 +1003,7 @@ NyblerResult nybler_command_encoder_copy_texture_to_buffer(
   if (!encoder || !source || !destination || !copy_size) {
     return NYBLER_ERROR_INVALID_ARGUMENT;
   }
-  if (encoder->active_pass && !encoder->active_pass->ended) {
+  if (nybler_encoder_has_active_pass(encoder)) {
     return NYBLER_ERROR_INVALID_ARGUMENT;
   }
   descriptor = source->texture ? &source->texture->descriptor : NULL;
@@ -831,7 +1067,7 @@ NyblerResult nybler_command_encoder_finish(
 
   if (!encoder || !out_commands) return NYBLER_ERROR_INVALID_ARGUMENT;
   *out_commands = NULL;
-  if (encoder->active_pass && !encoder->active_pass->ended) {
+  if (nybler_encoder_has_active_pass(encoder)) {
     return NYBLER_ERROR_INVALID_ARGUMENT;
   }
   if (encoder->command_count == 0) return NYBLER_ERROR_INVALID_ARGUMENT;
@@ -847,6 +1083,8 @@ NyblerResult nybler_command_encoder_finish(
   encoder->command_capacity = 0;
   free(encoder->active_pass);
   encoder->active_pass = NULL;
+  free(encoder->active_compute_pass);
+  encoder->active_compute_pass = NULL;
 
   *out_commands = commands;
   return NYBLER_OK;
@@ -855,6 +1093,7 @@ NyblerResult nybler_command_encoder_finish(
 void nybler_command_encoder_release(NyblerCommandEncoder *encoder) {
   if (!encoder) return;
   free(encoder->active_pass);
+  free(encoder->active_compute_pass);
   nybler_internal_free_commands(encoder->commands, encoder->command_count);
   free(encoder);
 }

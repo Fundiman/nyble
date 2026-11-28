@@ -32,6 +32,12 @@ void nybler_metal_destroy_bind_group(NyblerBindGroup *group);
 NyblerResult nybler_metal_create_pipeline(NyblerDevice *device, NyblerRenderPipeline *pipeline);
 void nybler_metal_destroy_pipeline(NyblerRenderPipeline *pipeline);
 
+NyblerResult nybler_metal_create_compute_pipeline(
+  NyblerDevice *device,
+  NyblerComputePipeline *pipeline
+);
+void nybler_metal_destroy_compute_pipeline(NyblerComputePipeline *pipeline);
+
 NyblerResult nybler_metal_execute(NyblerDevice *device, size_t command_count, NyblerCommandBuffer *const *command_buffers);
 NyblerResult nybler_metal_surface_current_texture(NyblerSurface *surface, NyblerTexture **out_texture);
 NyblerResult nybler_metal_surface_present(NyblerSurface *surface);

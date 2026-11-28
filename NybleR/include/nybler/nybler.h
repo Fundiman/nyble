@@ -177,9 +177,11 @@ typedef struct NyblerSampler NyblerSampler;
 typedef struct NyblerBindGroupLayout NyblerBindGroupLayout;
 typedef struct NyblerBindGroup NyblerBindGroup;
 typedef struct NyblerRenderPipeline NyblerRenderPipeline;
+typedef struct NyblerComputePipeline NyblerComputePipeline;
 typedef struct NyblerCommandEncoder NyblerCommandEncoder;
 typedef struct NyblerCommandBuffer NyblerCommandBuffer;
 typedef struct NyblerRenderPassEncoder NyblerRenderPassEncoder;
+typedef struct NyblerComputePassEncoder NyblerComputePassEncoder;
 typedef struct NyblerQueue NyblerQueue;
 typedef struct NyblerSurface NyblerSurface;
 typedef struct NyblerLayout NyblerLayout;
@@ -312,6 +314,16 @@ typedef struct NyblerRenderPipelineDescriptor {
   const char *label;
 } NyblerRenderPipelineDescriptor;
 
+/* Compute pipelines consume a validated SPIR-V module. The bind group layout
+ * is optional; when present, its entries must expose NYBLER_SHADER_STAGE_COMPUTE
+ * for bindings used by the shader. */
+typedef struct NyblerComputePipelineDescriptor {
+  NyblerShaderModule *module;
+  const char *entry_point;
+  const NyblerBindGroupLayout *layout;
+  const char *label;
+} NyblerComputePipelineDescriptor;
+
 typedef struct NyblerRenderPassColorAttachment {
   NyblerTexture *texture;
   NyblerColor clear_value;
@@ -324,6 +336,10 @@ typedef struct NyblerRenderPassDescriptor {
   size_t color_attachment_count;
   const char *label;
 } NyblerRenderPassDescriptor;
+
+typedef struct NyblerComputePassDescriptor {
+  const char *label;
+} NyblerComputePassDescriptor;
 
 /* Readback uses WebGPU-shaped copy views. bytes_per_row must be at least the
  * packed row size; the backend packs each row into the destination buffer. */
@@ -339,6 +355,14 @@ typedef struct NyblerImageCopyBuffer {
   uint32_t bytes_per_row;
   uint32_t rows_per_image;
 } NyblerImageCopyBuffer;
+
+typedef struct NyblerBufferCopyDescriptor {
+  NyblerBuffer *source;
+  uint64_t source_offset;
+  NyblerBuffer *destination;
+  uint64_t destination_offset;
+  uint64_t size;
+} NyblerBufferCopyDescriptor;
 
 typedef struct NyblerInitOptions {
   uint32_t version;
@@ -765,9 +789,16 @@ NYBLER_API NyblerResult nybler_device_create_render_pipeline(
 );
 NYBLER_API void nybler_render_pipeline_release(NyblerRenderPipeline *pipeline);
 
-/* A pass encoder borrows its command encoder; call nybler_render_pass_end()
- * before finishing or releasing the command encoder. The queue borrows the
- * device and is returned by nybler_device_get_queue(). */
+NYBLER_API NyblerResult nybler_device_create_compute_pipeline(
+  NyblerDevice *device,
+  const NyblerComputePipelineDescriptor *descriptor,
+  NyblerComputePipeline **out_pipeline
+);
+NYBLER_API void nybler_compute_pipeline_release(NyblerComputePipeline *pipeline);
+
+/* A pass encoder borrows its command encoder; call nybler_render_pass_end() or
+ * nybler_compute_pass_end() before finishing or releasing the command encoder.
+ * The queue borrows the device and is returned by nybler_device_get_queue(). */
 NYBLER_API NyblerResult nybler_device_create_command_encoder(
   NyblerDevice *device,
   NyblerCommandEncoder **out_encoder
@@ -798,6 +829,35 @@ NYBLER_API void nybler_render_pass_draw(
   uint32_t instance_count,
   uint32_t first_vertex,
   uint32_t first_instance
+);
+
+NYBLER_API NyblerResult nybler_command_encoder_begin_compute_pass(
+  NyblerCommandEncoder *encoder,
+  const NyblerComputePassDescriptor *descriptor,
+  NyblerComputePassEncoder **out_pass
+);
+NYBLER_API void nybler_compute_pass_set_pipeline(
+  NyblerComputePassEncoder *pass,
+  NyblerComputePipeline *pipeline
+);
+NYBLER_API void nybler_compute_pass_set_bind_group(
+  NyblerComputePassEncoder *pass,
+  uint32_t index,
+  NyblerBindGroup *group
+);
+NYBLER_API void nybler_compute_pass_dispatch(
+  NyblerComputePassEncoder *pass,
+  uint32_t workgroup_count_x,
+  uint32_t workgroup_count_y,
+  uint32_t workgroup_count_z
+);
+NYBLER_API void nybler_compute_pass_end(NyblerComputePassEncoder *pass);
+
+/* Buffer copies are encoded outside passes and are visible to subsequent
+ * nybler_buffer_read() calls after the command buffer is submitted. */
+NYBLER_API NyblerResult nybler_command_encoder_copy_buffer_to_buffer(
+  NyblerCommandEncoder *encoder,
+  const NyblerBufferCopyDescriptor *copy
 );
 NYBLER_API NyblerResult nybler_command_encoder_copy_texture_to_buffer(
   NyblerCommandEncoder *encoder,

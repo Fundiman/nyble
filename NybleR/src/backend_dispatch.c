@@ -431,6 +431,50 @@ void nybler_backend_destroy_pipeline(NyblerRenderPipeline *pipeline) {
   pipeline->backend = NULL;
 }
 
+NyblerResult nybler_backend_create_compute_pipeline(
+  NyblerDevice *device,
+  NyblerComputePipeline *pipeline
+) {
+  if (!device || !pipeline) return NYBLER_ERROR_INVALID_ARGUMENT;
+
+  /* GLES 3.0 has no compute stage and the software path has no WGSL
+   * interpreter. Rejecting here is the normal capability behavior. */
+  if (nybler_dispatch_is_vulkan(device->backend)) {
+    return nybler_vulkan_create_compute_pipeline(device, pipeline);
+  }
+  if (device->backend == NYBLER_BACKEND_METAL) {
+    return nybler_metal_create_compute_pipeline(device, pipeline);
+  }
+  return NYBLER_ERROR_UNSUPPORTED;
+}
+
+void nybler_backend_destroy_compute_pipeline(NyblerComputePipeline *pipeline) {
+  if (!pipeline || !pipeline->device) return;
+
+  if (nybler_dispatch_is_vulkan(pipeline->device->backend)) {
+    nybler_vulkan_destroy_compute_pipeline(pipeline);
+  } else if (pipeline->device->backend == NYBLER_BACKEND_METAL) {
+    nybler_metal_destroy_compute_pipeline(pipeline);
+  }
+  pipeline->backend = NULL;
+}
+
+static NyblerResult nybler_software_copy_buffer_to_buffer(
+  const NyblerCommand *command
+) {
+  const NyblerBuffer *source = command->data.copy_buffer_to_buffer.source;
+  const NyblerBuffer *destination =
+    command->data.copy_buffer_to_buffer.destination;
+
+  if (!source || !destination || !source->data || !destination->data) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  memmove(destination->data + command->data.copy_buffer_to_buffer.destination_offset,
+          source->data + command->data.copy_buffer_to_buffer.source_offset,
+          (size_t)command->data.copy_buffer_to_buffer.size);
+  return NYBLER_OK;
+}
+
 static void nybler_software_clear_texture(
   NyblerTexture *texture,
   const NyblerColor *color
@@ -523,6 +567,16 @@ static NyblerResult nybler_software_execute(
         }
         case NYBLER_COMMAND_COPY_TEXTURE_TO_BUFFER:
           result = nybler_software_copy_texture_to_buffer(command);
+          break;
+        case NYBLER_COMMAND_COPY_BUFFER_TO_BUFFER:
+          result = nybler_software_copy_buffer_to_buffer(command);
+          break;
+        case NYBLER_COMMAND_BEGIN_COMPUTE_PASS:
+        case NYBLER_COMMAND_END_COMPUTE_PASS:
+        case NYBLER_COMMAND_SET_COMPUTE_PIPELINE:
+        case NYBLER_COMMAND_SET_COMPUTE_BIND_GROUP:
+        case NYBLER_COMMAND_DISPATCH:
+          result = NYBLER_ERROR_UNSUPPORTED;
           break;
         default:
           break;

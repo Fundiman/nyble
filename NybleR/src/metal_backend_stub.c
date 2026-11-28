@@ -113,6 +113,19 @@ void nybler_metal_destroy_pipeline(NyblerRenderPipeline *pipeline) {
   (void)pipeline;
 }
 
+NyblerResult nybler_metal_create_compute_pipeline(
+  NyblerDevice *device,
+  NyblerComputePipeline *pipeline
+) {
+  (void)device;
+  (void)pipeline;
+  return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+}
+
+void nybler_metal_destroy_compute_pipeline(NyblerComputePipeline *pipeline) {
+  (void)pipeline;
+}
+
 NyblerResult nybler_metal_execute(
   NyblerDevice *device,
   size_t command_count,

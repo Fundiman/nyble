@@ -9,6 +9,7 @@
 #include <initializer_list>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace nybler {
@@ -324,6 +325,12 @@ class Texture : public detail::OwnedHandle<NyblerTexture, nybler_texture_release
   using OwnedHandle::OwnedHandle;
 };
 
+class ComputePipeline
+  : public detail::OwnedHandle<NyblerComputePipeline, nybler_compute_pipeline_release> {
+ public:
+  using OwnedHandle::OwnedHandle;
+};
+
 /* A windowed surface borrows its device. The texture returned by
  * current_texture() is also borrowed: the surface owns and replaces it. */
 class Surface : public detail::OwnedHandle<NyblerSurface, nybler_surface_release> {
@@ -389,6 +396,17 @@ class RenderPassEncoder : public detail::BorrowedHandle<NyblerRenderPassEncoder>
  public:
   using BorrowedHandle::BorrowedHandle;
 
+  RenderPassEncoder(RenderPassEncoder &&other) noexcept
+    : BorrowedHandle(std::move(other)) {}
+
+  RenderPassEncoder &operator=(RenderPassEncoder &&other) noexcept {
+    if (this != &other) {
+      end();
+      BorrowedHandle::operator=(std::move(other));
+    }
+    return *this;
+  }
+
   ~RenderPassEncoder() { end(); }
 
   void end() {
@@ -420,6 +438,55 @@ class RenderPassEncoder : public detail::BorrowedHandle<NyblerRenderPassEncoder>
   }
 };
 
+class ComputePassEncoder : public detail::BorrowedHandle<NyblerComputePassEncoder> {
+ public:
+  using BorrowedHandle::BorrowedHandle;
+
+  ComputePassEncoder(ComputePassEncoder &&other) noexcept
+    : BorrowedHandle(std::move(other)) {}
+
+  ComputePassEncoder &operator=(ComputePassEncoder &&other) noexcept {
+    if (this != &other) {
+      end();
+      BorrowedHandle::operator=(std::move(other));
+    }
+    return *this;
+  }
+
+  ~ComputePassEncoder() { end(); }
+
+  void set_pipeline(NyblerComputePipeline *pipeline) {
+    nybler_compute_pass_set_pipeline(handle_, pipeline);
+  }
+
+  void set_pipeline(const ComputePipeline &pipeline) {
+    set_pipeline(pipeline.native_handle());
+  }
+
+  void set_pipeline(const ComputePipeline *pipeline) {
+    set_pipeline(pipeline ? pipeline->native_handle() : nullptr);
+  }
+
+  void set_bind_group(std::uint32_t index, NyblerBindGroup *group) {
+    nybler_compute_pass_set_bind_group(handle_, index, group);
+  }
+
+  void dispatch(
+    std::uint32_t workgroup_count_x,
+    std::uint32_t workgroup_count_y = 1,
+    std::uint32_t workgroup_count_z = 1
+  ) {
+    nybler_compute_pass_dispatch(
+      handle_, workgroup_count_x, workgroup_count_y, workgroup_count_z);
+  }
+
+  void end() {
+    if (!handle_) return;
+    nybler_compute_pass_end(handle_);
+    handle_ = nullptr;
+  }
+};
+
 class CommandEncoder
   : public detail::OwnedHandle<NyblerCommandEncoder, nybler_command_encoder_release> {
  public:
@@ -434,6 +501,42 @@ class CommandEncoder
       nybler_command_encoder_begin_render_pass(handle_, &descriptor, &raw);
     if (result == NYBLER_OK) out_pass.reset(raw);
     return result;
+  }
+
+  NyblerResult begin_compute_pass(
+    const NyblerComputePassDescriptor &descriptor,
+    ComputePassEncoder &out_pass
+  ) {
+    NyblerComputePassEncoder *raw = nullptr;
+    const NyblerResult result =
+      nybler_command_encoder_begin_compute_pass(handle_, &descriptor, &raw);
+    if (result == NYBLER_OK) out_pass.reset(raw);
+    return result;
+  }
+
+  NyblerResult begin_compute_pass(ComputePassEncoder &out_pass) {
+    NyblerComputePassDescriptor descriptor{};
+    return begin_compute_pass(descriptor, out_pass);
+  }
+
+  NyblerResult copy_buffer_to_buffer(const NyblerBufferCopyDescriptor &copy) {
+    return nybler_command_encoder_copy_buffer_to_buffer(handle_, &copy);
+  }
+
+  NyblerResult copy_buffer_to_buffer(
+    const Buffer &source,
+    std::uint64_t source_offset,
+    const Buffer &destination,
+    std::uint64_t destination_offset,
+    std::uint64_t size
+  ) {
+    NyblerBufferCopyDescriptor copy{};
+    copy.source = source.native_handle();
+    copy.source_offset = source_offset;
+    copy.destination = destination.native_handle();
+    copy.destination_offset = destination_offset;
+    copy.size = size;
+    return copy_buffer_to_buffer(copy);
   }
 
   NyblerResult copy_texture_to_buffer(
@@ -645,6 +748,19 @@ inline NyblerResult create_texture(
   NyblerTexture *raw = nullptr;
   const NyblerResult result = nybler_device_create_texture(device, &descriptor, &raw);
   if (result == NYBLER_OK) *out_texture = Texture(raw);
+  return result;
+}
+
+inline NyblerResult create_compute_pipeline(
+  NyblerDevice *device,
+  const NyblerComputePipelineDescriptor &descriptor,
+  ComputePipeline *out_pipeline
+) {
+  if (!out_pipeline) return NYBLER_ERROR_INVALID_ARGUMENT;
+  NyblerComputePipeline *raw = nullptr;
+  const NyblerResult result =
+    nybler_device_create_compute_pipeline(device, &descriptor, &raw);
+  if (result == NYBLER_OK) *out_pipeline = ComputePipeline(raw);
   return result;
 }
 

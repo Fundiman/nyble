@@ -109,6 +109,15 @@ struct NyblerTextRenderer {
   unsigned int atlas_height;
 };
 
+struct NyblerComputePipeline {
+  NyblerDevice *device;
+  NyblerShaderModule *module;
+  char *entry_point;
+  const NyblerBindGroupLayout *layout;
+  char *label;
+  void *backend;
+};
+
 struct NyblerRenderPipeline {
   NyblerDevice *device;
   NyblerShaderModule *vertex_module;
@@ -139,7 +148,13 @@ typedef enum NyblerCommandKind {
   NYBLER_COMMAND_SET_BIND_GROUP,
   NYBLER_COMMAND_SET_VERTEX_BUFFER,
   NYBLER_COMMAND_DRAW,
-  NYBLER_COMMAND_COPY_TEXTURE_TO_BUFFER
+  NYBLER_COMMAND_COPY_TEXTURE_TO_BUFFER,
+  NYBLER_COMMAND_BEGIN_COMPUTE_PASS,
+  NYBLER_COMMAND_END_COMPUTE_PASS,
+  NYBLER_COMMAND_SET_COMPUTE_PIPELINE,
+  NYBLER_COMMAND_SET_COMPUTE_BIND_GROUP,
+  NYBLER_COMMAND_DISPATCH,
+  NYBLER_COMMAND_COPY_BUFFER_TO_BUFFER
 } NyblerCommandKind;
 
 typedef struct NyblerCommand {
@@ -173,10 +188,37 @@ typedef struct NyblerCommand {
       NyblerImageCopyBuffer destination;
       NyblerExtent3D size;
     } copy_texture_to_buffer;
+    struct {
+      char *label;
+    } compute_pass;
+    struct {
+      NyblerComputePipeline *pipeline;
+    } set_compute_pipeline;
+    struct {
+      uint32_t index;
+      NyblerBindGroup *group;
+    } set_compute_bind_group;
+    struct {
+      uint32_t workgroup_count_x;
+      uint32_t workgroup_count_y;
+      uint32_t workgroup_count_z;
+    } dispatch;
+    struct {
+      NyblerBuffer *source;
+      uint64_t source_offset;
+      NyblerBuffer *destination;
+      uint64_t destination_offset;
+      uint64_t size;
+    } copy_buffer_to_buffer;
   } data;
 } NyblerCommand;
 
 struct NyblerRenderPassEncoder {
+  NyblerCommandEncoder *encoder;
+  int ended;
+};
+
+struct NyblerComputePassEncoder {
   NyblerCommandEncoder *encoder;
   int ended;
 };
@@ -187,6 +229,7 @@ struct NyblerCommandEncoder {
   size_t command_count;
   size_t command_capacity;
   NyblerRenderPassEncoder *active_pass;
+  NyblerComputePassEncoder *active_compute_pass;
 };
 
 struct NyblerCommandBuffer {

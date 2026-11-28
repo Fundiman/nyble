@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -23,6 +24,47 @@ void frame_loop_wrapper_syntax(nybler::Surface &surface) {
   surface.set_should_close(false);
   (void)surface.run_loop(options, nullptr, nullptr);
   (void)surface.run_loop(nullptr, nullptr);
+}
+
+static_assert(
+  std::is_move_constructible<nybler::RenderPassEncoder>::value &&
+    std::is_move_assignable<nybler::RenderPassEncoder>::value,
+  "render pass encoders must be movable"
+);
+static_assert(
+  std::is_move_constructible<nybler::ComputePassEncoder>::value &&
+    std::is_move_assignable<nybler::ComputePassEncoder>::value,
+  "compute pass encoders must be movable"
+);
+
+/* Compile-only coverage for the additive compute wrapper. */
+void compute_wrapper_syntax(
+  nybler::CommandEncoder &encoder,
+  nybler::Buffer &source,
+  nybler::Buffer &destination,
+  nybler::ComputePipeline *pipeline,
+  NyblerBindGroup *group
+) {
+  NyblerComputePipelineDescriptor pipeline_descriptor{};
+  nybler::ComputePipeline created;
+  (void)nybler::create_compute_pipeline(nullptr, pipeline_descriptor, &created);
+
+  NyblerComputePassDescriptor pass_descriptor{};
+  nybler::ComputePassEncoder pass;
+  (void)encoder.begin_compute_pass(pass_descriptor, pass);
+  (void)encoder.begin_compute_pass(pass);
+  pass.set_pipeline(pipeline);
+  if (pipeline) pass.set_pipeline(*pipeline);
+  pass.set_bind_group(0, group);
+  pass.dispatch(4);
+  pass.end();
+
+  NyblerBufferCopyDescriptor copy{};
+  copy.source = source.native_handle();
+  copy.destination = destination.native_handle();
+  copy.size = 8;
+  (void)encoder.copy_buffer_to_buffer(copy);
+  (void)encoder.copy_buffer_to_buffer(source, 0, destination, 8, 8);
 }
 
 }  // namespace

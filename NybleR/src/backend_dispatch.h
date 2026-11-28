@@ -59,6 +59,12 @@ NyblerResult nybler_backend_create_pipeline(
 );
 void nybler_backend_destroy_pipeline(NyblerRenderPipeline *pipeline);
 
+NyblerResult nybler_backend_create_compute_pipeline(
+  NyblerDevice *device,
+  NyblerComputePipeline *pipeline
+);
+void nybler_backend_destroy_compute_pipeline(NyblerComputePipeline *pipeline);
+
 NyblerResult nybler_backend_execute(
   NyblerDevice *device,
   size_t command_count,

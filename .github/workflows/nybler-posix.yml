@@ -198,14 +198,61 @@ jobs:
             (void)pipeline;
           }
 
+          NyblerResult nybler_backend_create_compute_pipeline(
+            NyblerDevice *device, NyblerComputePipeline *pipeline
+          ) {
+            (void)device;
+            (void)pipeline;
+            return NYBLER_ERROR_UNSUPPORTED;
+          }
+
+          void nybler_backend_destroy_compute_pipeline(
+            NyblerComputePipeline *pipeline
+          ) {
+            (void)pipeline;
+          }
+
           NyblerResult nybler_backend_execute(
             NyblerDevice *device,
             size_t command_count,
             NyblerCommandBuffer *const *command_buffers
           ) {
             (void)device;
-            (void)command_count;
-            (void)command_buffers;
+            size_t buffer_index;
+            size_t i;
+
+            if (!command_buffers) return NYBLER_OK;
+            for (buffer_index = 0; buffer_index < command_count; ++buffer_index) {
+              const NyblerCommandBuffer *commands = command_buffers[buffer_index];
+              if (!commands) return NYBLER_ERROR_INVALID_ARGUMENT;
+              for (i = 0; i < commands->command_count; ++i) {
+                const NyblerCommand *command = &commands->commands[i];
+                if (command->kind == NYBLER_COMMAND_COPY_BUFFER_TO_BUFFER) {
+                  const NyblerBuffer *source =
+                    command->data.copy_buffer_to_buffer.source;
+                  NyblerBuffer *destination =
+                    command->data.copy_buffer_to_buffer.destination;
+                  if (!source || !destination || !source->data ||
+                      !destination->data) {
+                    return NYBLER_ERROR_INVALID_ARGUMENT;
+                  }
+                  memmove(
+                    destination->data +
+                      command->data.copy_buffer_to_buffer.destination_offset,
+                    source->data +
+                      command->data.copy_buffer_to_buffer.source_offset,
+                    (size_t)command->data.copy_buffer_to_buffer.size);
+                  continue;
+                }
+                if (command->kind == NYBLER_COMMAND_BEGIN_COMPUTE_PASS ||
+                    command->kind == NYBLER_COMMAND_END_COMPUTE_PASS ||
+                    command->kind == NYBLER_COMMAND_SET_COMPUTE_PIPELINE ||
+                    command->kind == NYBLER_COMMAND_SET_COMPUTE_BIND_GROUP ||
+                    command->kind == NYBLER_COMMAND_DISPATCH) {
+                  return NYBLER_ERROR_UNSUPPORTED;
+                }
+              }
+            }
             return NYBLER_OK;
           }
 
@@ -531,7 +578,7 @@ jobs:
             build/posix-ci/cpp_api_smoke.o $OBJECTS \
             "$LEXBOR_LIB" -lm -ldl -lpthread
 
-          for test in version dom layout shader bind_group resources mesa present frame_loop paint text; do
+          for test in version dom layout shader bind_group resources compute mesa present frame_loop paint text; do
             test_source="tests/${test}_smoke.c"
             if [ "$test" = "version" ]; then
               test_source="build/posix-ci/version_smoke.c"
@@ -546,7 +593,7 @@ jobs:
           # Compile/link-only: bind_group/resources/mesa/paint/text assert
           # backend, pixel, or Trex glyph behavior that the stubs above
           # intentionally do not reproduce. No font path or icon is supplied.
-          for test in version dom layout shader present frame_loop; do
+          for test in version dom layout shader compute present frame_loop; do
             echo "== nybler ${test} smoke =="
             "./build/posix-ci/${test}_smoke"
           done

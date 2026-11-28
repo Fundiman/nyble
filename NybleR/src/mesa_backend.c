@@ -1671,6 +1671,30 @@ NyblerResult nybler_mesa_execute(
         if (result != NYBLER_OK) goto done;
         break;
 
+      case NYBLER_COMMAND_COPY_BUFFER_TO_BUFFER: {
+        const NyblerBuffer *source = command->data.copy_buffer_to_buffer.source;
+        const NyblerBuffer *destination =
+          command->data.copy_buffer_to_buffer.destination;
+        if (!source || !destination || !source->data || !destination->data ||
+            command->data.copy_buffer_to_buffer.size == 0) {
+          result = NYBLER_ERROR_INVALID_ARGUMENT;
+          goto done;
+        }
+        memmove(destination->data +
+                  command->data.copy_buffer_to_buffer.destination_offset,
+                source->data + command->data.copy_buffer_to_buffer.source_offset,
+                (size_t)command->data.copy_buffer_to_buffer.size);
+        break;
+      }
+
+      case NYBLER_COMMAND_BEGIN_COMPUTE_PASS:
+      case NYBLER_COMMAND_END_COMPUTE_PASS:
+      case NYBLER_COMMAND_SET_COMPUTE_PIPELINE:
+      case NYBLER_COMMAND_SET_COMPUTE_BIND_GROUP:
+      case NYBLER_COMMAND_DISPATCH:
+        result = NYBLER_ERROR_UNSUPPORTED;
+        goto done;
+
       default:
         break;
       }
