@@ -89,6 +89,7 @@ Targets:
 - `bind-group-smoke` — uniform-buffer, deterministic sampler, and sampled-texture binding with pixel readback across two submissions
 - `resources-smoke` — buffers, textures, views, mipmaps, samplers, bind groups, caches, pools, EX pipelines/passes, command buffers, and queue submission smoke test
 - `compute-smoke` — buffer-to-buffer copies, compute pass encoding, compute layout validation, and software capability rejection smoke test
+- `compute-red-smoke` — WGSL compute shader writes RGBA red into a storage buffer; verifies Vulkan GPU readback and skips cleanly when no windowed Vulkan surface is available
 - `vertex-arena-smoke` — retained vertex staging: reuse, geometric growth, capacity limits, deterministic stats, and descriptor validation
 - `mesa-smoke` — local Mesa clear, triangle draw, texture-to-buffer copy, and pixel readback smoke test
 - `present-smoke` — windowed surface clear, readback, present, and present-mode selection; skips cleanly when no windowed backend is available

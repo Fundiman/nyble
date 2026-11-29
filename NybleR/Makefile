@@ -144,6 +144,7 @@ VERSION_SMOKE_BIN := $(CURDIR)/$(BUILD)/version-smoke$(if $(filter Windows_NT,$(
 BIND_GROUP_SMOKE_BIN := $(CURDIR)/$(BUILD)/bind-group-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 RESOURCES_SMOKE_BIN := $(CURDIR)/$(BUILD)/resources-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 COMPUTE_SMOKE_BIN := $(CURDIR)/$(BUILD)/compute-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
+COMPUTE_RED_SMOKE_BIN := $(CURDIR)/$(BUILD)/compute-red-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 VERTEX_ARENA_SMOKE_BIN := $(CURDIR)/$(BUILD)/vertex-arena-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 MESA_SMOKE_BIN := $(CURDIR)/$(BUILD)/mesa-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 PRESENT_SMOKE_BIN := $(CURDIR)/$(BUILD)/present-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
@@ -165,6 +166,7 @@ VERSION_SMOKE_OBJ := $(CURDIR)/$(BUILD)/version-smoke.obj
 BIND_GROUP_SMOKE_OBJ := $(CURDIR)/$(BUILD)/bind-group-smoke.obj
 RESOURCES_SMOKE_OBJ := $(CURDIR)/$(BUILD)/resources-smoke.obj
 COMPUTE_SMOKE_OBJ := $(CURDIR)/$(BUILD)/compute-smoke.obj
+COMPUTE_RED_SMOKE_OBJ := $(CURDIR)/$(BUILD)/compute-red-smoke.obj
 VERTEX_ARENA_SMOKE_OBJ := $(CURDIR)/$(BUILD)/vertex-arena-smoke.obj
 MESA_SMOKE_OBJ := $(CURDIR)/$(BUILD)/mesa-smoke.obj
 PRESENT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/present-smoke.obj
@@ -200,6 +202,7 @@ VERSION_SMOKE_OBJ := $(CURDIR)/$(BUILD)/version-smoke.o
 BIND_GROUP_SMOKE_OBJ := $(CURDIR)/$(BUILD)/bind-group-smoke.o
 RESOURCES_SMOKE_OBJ := $(CURDIR)/$(BUILD)/resources-smoke.o
 COMPUTE_SMOKE_OBJ := $(CURDIR)/$(BUILD)/compute-smoke.o
+COMPUTE_RED_SMOKE_OBJ := $(CURDIR)/$(BUILD)/compute-red-smoke.o
 VERTEX_ARENA_SMOKE_OBJ := $(CURDIR)/$(BUILD)/vertex-arena-smoke.o
 MESA_SMOKE_OBJ := $(CURDIR)/$(BUILD)/mesa-smoke.o
 PRESENT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/present-smoke.o
@@ -221,7 +224,7 @@ NYBLER_LINK_TINT = $(NYBLER_LINK_GROUP_START) $(NYBLER_TINT_LIBS) \
 NYBLER_LINK_TREX = $(NYBLER_LINK_GROUP_START) $(PREFIX)/lib/libtrex.a $(PREFIX)/lib/libfreetype.a $(PREFIX)/lib/libharfbuzz.a $(NYBLER_LINK_GROUP_END)
 endif
 
-.PHONY: all help deps lexbor tint glfw glslang mesa trex nybler version-smoke dom-smoke layout-smoke shader-smoke shader-reload-smoke debug-overlay-smoke frame-capture-smoke bind-group-smoke resources-smoke compute-smoke vertex-arena-smoke mesa-smoke present-smoke timestamp-smoke frame-loop-smoke paint-smoke text-smoke cpp-api-smoke offscreen-clear-example paint-rect-example examples check clean
+.PHONY: all help deps lexbor tint glfw glslang mesa trex nybler version-smoke dom-smoke layout-smoke shader-smoke shader-reload-smoke debug-overlay-smoke frame-capture-smoke bind-group-smoke resources-smoke compute-smoke compute-red-smoke vertex-arena-smoke mesa-smoke present-smoke timestamp-smoke frame-loop-smoke paint-smoke text-smoke cpp-api-smoke offscreen-clear-example paint-rect-example examples check clean
 
 all: deps nybler
 
@@ -478,6 +481,16 @@ compute-smoke: nybler lexbor
 		$(NYBLER_LIB) $(LEXBOR_LIB) $(NYBLER_LINK_TINT) $(NYBLER_LINK_TREX)
 	$(NYBLER_PATH_ENV) $(COMPUTE_SMOKE_BIN)
 
+compute-red-smoke: nybler lexbor
+	$(CMAKE) -E make_directory $(CURDIR)/$(BUILD)
+	$(NYBLER_CC) -std=c11 \
+		-I$(CURDIR)/include \
+		-c -o $(COMPUTE_RED_SMOKE_OBJ) $(CURDIR)/tests/compute_red_smoke.c
+	$(NYBLER_CXX) $(NYBLER_CXX_LINK_FLAGS) \
+		-o $(COMPUTE_RED_SMOKE_BIN) $(COMPUTE_RED_SMOKE_OBJ) \
+		$(NYBLER_LIB) $(LEXBOR_LIB) $(NYBLER_LINK_TINT) $(NYBLER_LINK_TREX)
+	$(NYBLER_PATH_ENV) $(COMPUTE_RED_SMOKE_BIN)
+
 vertex-arena-smoke: nybler lexbor
 	$(CMAKE) -E make_directory $(CURDIR)/$(BUILD)
 	$(NYBLER_CC) -std=c11 \
@@ -588,7 +601,7 @@ paint-rect-example: nybler lexbor trex
 
 examples: offscreen-clear-example paint-rect-example
 
-check: nybler dom-smoke layout-smoke shader-smoke shader-reload-smoke debug-overlay-smoke frame-capture-smoke bind-group-smoke resources-smoke compute-smoke vertex-arena-smoke mesa-smoke present-smoke timestamp-smoke frame-loop-smoke paint-smoke text-smoke cpp-api-smoke version-smoke examples
+check: nybler dom-smoke layout-smoke shader-smoke shader-reload-smoke debug-overlay-smoke frame-capture-smoke bind-group-smoke resources-smoke compute-smoke compute-red-smoke vertex-arena-smoke mesa-smoke present-smoke timestamp-smoke frame-loop-smoke paint-smoke text-smoke cpp-api-smoke version-smoke examples
 	@echo "NybleR C API version: $$($(CMAKE) -P $(CURDIR)/cmake/print-version.cmake 2>/dev/null || echo unversioned)"
 
 help:
