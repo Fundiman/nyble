@@ -63,6 +63,11 @@ make -C NybleR deps
 make -C NybleR
 ```
 
+For consuming the installed SDK with CMake or pkg-config, see
+[`docs/QUICKSTART.md`](docs/QUICKSTART.md). The install prefix includes
+`nybler::nybler` CMake package metadata and `lib/pkgconfig/nybler.pc` alongside
+the C/C++ headers and static library.
+
 Targets:
 
 - `lexbor` — build and install local Lexbor into `NybleR/build/local`
@@ -72,7 +77,9 @@ Targets:
 - `mesa` — build local Mesa with EGL, GLES2, and software GL drivers
 - `trex` — build and install Trex, FreeType, and HarfBuzz from local vendored sources
 - `deps` — all six local dependency builds
-- `nybler` — build the NybleR static library and C/C++ headers
+- `nybler` — build the NybleR static library, C/C++ headers, CMake package config, and pkg-config metadata
+- `help` — list build targets and overridable variables
+- `version-smoke` — verify compile-time version macros, runtime accessors, and result/backend diagnostics
 - `dom-smoke` — public `nybler_*` DOM API smoke test: `<h1> hello world </h1>` → `hello world`
 - `layout-smoke` — inline style, block boxes, text runs, and display-list smoke test
 - `shader-smoke` — instance/adapter/device lifecycle and full WGSL → SPIR-V/GLSL compile smoke test
@@ -86,7 +93,10 @@ Targets:
 - `paint-smoke` — DOM → layout → display list → colored quads → GPU readback smoke test
 - `text-smoke` — DOM → layout → display list → Trex glyph atlas → GPU readback smoke test
 - `cpp-api-smoke` — header-only C++ wrapper smoke: buffer write/read, render pass, texture copy, queue submit, readback, programmatic NyPicture rect/text drawing, NyCanvas/NyFont playback, and retained vertex arena attachment
-- `check` — run all thirteen smoke tests
+- `offscreen-clear-example` — buildable C quick start: headless clear, texture copy, and pixel readback
+- `paint-rect-example` — buildable C++17 quick start: `NyPicture`, `NyCanvas`, and retained vertex arena
+- `examples` — build and run both quick-start examples
+- `check` — run all fourteen smoke tests and both quick-start examples
 - `all` — `deps` plus `nybler`
 - `clean` — remove local build outputs
 
@@ -208,6 +218,13 @@ Programmatic display lists use `nybler_display_list_create()`,
 `nybler_display_list_append_rect()`, and `nybler_display_list_append_text()`.
 Text is copied into the list, and `nybler_display_list_release()` frees it.
 
+Diagnostics are part of the public surface. `nybler.h` defines
+`NYBLER_VERSION_MAJOR`, `NYBLER_VERSION_MINOR`, `NYBLER_VERSION_PATCH`,
+`NYBLER_VERSION_STRING`, and `NYBLER_VERSION_NUMBER`; `nybler_version_string()`
+and `nybler_version_number()` report the linked library version.
+`nybler_result_string()` and `nybler_backend_string()` provide stable lowercase
+names for logs and errors, including `"unknown"` for out-of-range values.
+
 The header-only `nybler.hpp` uses WebGPU names for GPU objects (`Buffer`,
 `Texture`, `ComputePipeline`, `Surface`, `CommandEncoder`, `RenderPassEncoder`,
 `ComputePassEncoder`, `CommandBuffer`, `Queue`) and NybleR's own Ny-prefixed
@@ -220,7 +237,10 @@ helpers, and `CommandEncoder` builds WebGPU-shaped copy views from wrapper
 handles for both texture and buffer copies. `Queue::submit()` detaches submitted
 command buffers because the C API consumes them, preventing double release.
 `Backend` exposes `Auto`, `MesaVulkan`, `MesaGL`, `Null`, `Metal`, `Vulkan`, and
-`Software`; `Surface` borrows its device and its current texture.
+`Software`; `Surface` borrows its device and its current texture. `BufferUsage`,
+`TextureUsage`, `ShaderStage`, `Modifier`, and `FrameLoopFlag` are typed bit
+masks with `|`, `&`, `^`, and `~` operators; `nybler::flags()` combines them into
+the `uint32_t` bit fields used by the C ABI.
 
 `NyPicture` wraps a display list, either produced by layout or built
 programmatically with `append_rect()` and `append_text()`.

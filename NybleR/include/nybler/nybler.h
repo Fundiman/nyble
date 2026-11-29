@@ -14,6 +14,26 @@
 #define NYBLER_API
 #endif
 
+/* Compile-time version information. Keep these in sync with project() in
+ * CMakeLists.txt. Consumers can check the headers without linking or calling
+ * the runtime accessors below. The guards allow a build system to define a
+ * version macro without a redefinition diagnostic. */
+#ifndef NYBLER_VERSION_MAJOR
+#define NYBLER_VERSION_MAJOR 0
+#endif
+#ifndef NYBLER_VERSION_MINOR
+#define NYBLER_VERSION_MINOR 1
+#endif
+#ifndef NYBLER_VERSION_PATCH
+#define NYBLER_VERSION_PATCH 0
+#endif
+#ifndef NYBLER_VERSION_STRING
+#define NYBLER_VERSION_STRING "0.1.0"
+#endif
+#ifndef NYBLER_VERSION_NUMBER
+#define NYBLER_VERSION_NUMBER 0x00010000u
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -26,6 +46,10 @@ typedef enum NyblerResult {
   NYBLER_ERROR_BACKEND_UNAVAILABLE = -4
 } NyblerResult;
 
+/* Stable, human-readable names for diagnostic messages and logs. Unknown
+ * values return "unknown" rather than an empty string. */
+NYBLER_API const char *nybler_result_string(NyblerResult result);
+
 typedef enum NyblerBackend {
   NYBLER_BACKEND_AUTO = 0,
   /* Retained for source compatibility. It selects the real Vulkan backend. */
@@ -36,6 +60,8 @@ typedef enum NyblerBackend {
   NYBLER_BACKEND_VULKAN,
   NYBLER_BACKEND_SOFTWARE
 } NyblerBackend;
+
+NYBLER_API const char *nybler_backend_string(NyblerBackend backend);
 
 typedef enum NyblerShaderFormat {
   NYBLER_SHADER_FORMAT_UNKNOWN = 0,

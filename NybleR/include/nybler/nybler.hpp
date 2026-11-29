@@ -52,6 +52,35 @@ enum class ShaderFormat : std::uint32_t {
   HLSL = NYBLER_SHADER_FORMAT_HLSL,
 };
 
+/* Typed bit masks for the C ABI's *USAGE and SHADER_STAGE fields. Use flags()
+ * to combine them into the uint32_t bit field expected by descriptors. */
+enum class BufferUsage : std::uint32_t {
+  MapRead = NYBLER_BUFFER_USAGE_MAP_READ,
+  MapWrite = NYBLER_BUFFER_USAGE_MAP_WRITE,
+  CopySrc = NYBLER_BUFFER_USAGE_COPY_SRC,
+  CopyDst = NYBLER_BUFFER_USAGE_COPY_DST,
+  Index = NYBLER_BUFFER_USAGE_INDEX,
+  Vertex = NYBLER_BUFFER_USAGE_VERTEX,
+  Uniform = NYBLER_BUFFER_USAGE_UNIFORM,
+  Storage = NYBLER_BUFFER_USAGE_STORAGE,
+  Indirect = NYBLER_BUFFER_USAGE_INDIRECT,
+  QueryResolve = NYBLER_BUFFER_USAGE_QUERY_RESOLVE,
+};
+
+enum class TextureUsage : std::uint32_t {
+  CopySrc = NYBLER_TEXTURE_USAGE_COPY_SRC,
+  CopyDst = NYBLER_TEXTURE_USAGE_COPY_DST,
+  TextureBinding = NYBLER_TEXTURE_USAGE_TEXTURE_BINDING,
+  StorageBinding = NYBLER_TEXTURE_USAGE_STORAGE_BINDING,
+  RenderAttachment = NYBLER_TEXTURE_USAGE_RENDER_ATTACHMENT,
+};
+
+enum class ShaderStage : std::uint32_t {
+  Vertex = NYBLER_SHADER_STAGE_VERTEX,
+  Fragment = NYBLER_SHADER_STAGE_FRAGMENT,
+  Compute = NYBLER_SHADER_STAGE_COMPUTE,
+};
+
 enum class EventType : std::uint32_t {
   None = NYBLER_EVENT_NONE,
   Close = NYBLER_EVENT_CLOSE,
@@ -126,6 +155,91 @@ enum class FrameLoopFlag : std::uint32_t {
   PollEvents = NYBLER_FRAME_LOOP_FLAG_POLL_EVENTS,
   Present = NYBLER_FRAME_LOOP_FLAG_PRESENT,
 };
+
+/* Small flag operators keep callers from sprinkling static_cast across event
+ * modifiers, frame-loop options, and descriptor usage fields. They are enabled
+ * only for the flag enums declared above via a trait, so no preprocessing macro
+ * leaks into consumer scope. */
+namespace detail {
+
+template <typename T>
+struct is_flag_enum : std::false_type {};
+template <>
+struct is_flag_enum<Modifier> : std::true_type {};
+template <>
+struct is_flag_enum<BufferUsage> : std::true_type {};
+template <>
+struct is_flag_enum<TextureUsage> : std::true_type {};
+template <>
+struct is_flag_enum<ShaderStage> : std::true_type {};
+template <>
+struct is_flag_enum<FrameLoopFlag> : std::true_type {};
+
+template <typename T>
+inline constexpr bool is_flag_enum_v = is_flag_enum<T>::value;
+
+}  // namespace detail
+
+template <typename Flag, std::enable_if_t<detail::is_flag_enum_v<Flag>, int> = 0>
+constexpr Flag operator|(Flag left, Flag right) noexcept {
+  using U = std::underlying_type_t<Flag>;
+  return static_cast<Flag>(static_cast<U>(left) | static_cast<U>(right));
+}
+
+template <typename Flag, std::enable_if_t<detail::is_flag_enum_v<Flag>, int> = 0>
+constexpr Flag operator&(Flag left, Flag right) noexcept {
+  using U = std::underlying_type_t<Flag>;
+  return static_cast<Flag>(static_cast<U>(left) & static_cast<U>(right));
+}
+
+template <typename Flag, std::enable_if_t<detail::is_flag_enum_v<Flag>, int> = 0>
+constexpr Flag operator^(Flag left, Flag right) noexcept {
+  using U = std::underlying_type_t<Flag>;
+  return static_cast<Flag>(static_cast<U>(left) ^ static_cast<U>(right));
+}
+
+template <typename Flag, std::enable_if_t<detail::is_flag_enum_v<Flag>, int> = 0>
+constexpr Flag operator~(Flag value) noexcept {
+  using U = std::underlying_type_t<Flag>;
+  return static_cast<Flag>(~static_cast<U>(value));
+}
+
+template <typename Flag, std::enable_if_t<detail::is_flag_enum_v<Flag>, int> = 0>
+constexpr Flag &operator|=(Flag &left, Flag right) noexcept {
+  return left = left | right;
+}
+
+template <typename Flag, std::enable_if_t<detail::is_flag_enum_v<Flag>, int> = 0>
+constexpr Flag &operator&=(Flag &left, Flag right) noexcept {
+  return left = left & right;
+}
+
+template <typename Flag, std::enable_if_t<detail::is_flag_enum_v<Flag>, int> = 0>
+constexpr Flag &operator^=(Flag &left, Flag right) noexcept {
+  return left = left ^ right;
+}
+
+template <typename Flag>
+constexpr std::underlying_type_t<Flag> flags(Flag value) noexcept {
+  static_assert(detail::is_flag_enum_v<Flag>,
+                "nybler::flags() requires a NybleR flag enum");
+  return static_cast<std::underlying_type_t<Flag>>(value);
+}
+
+template <typename Flag, typename... Rest>
+constexpr std::underlying_type_t<Flag> flags(Flag first, Rest... rest) noexcept {
+  static_assert((std::is_same_v<Flag, Rest> && ...),
+                "nybler::flags() cannot mix unrelated flag enums");
+  return flags(first) | flags(rest...);
+}
+
+inline const char *result_string(NyblerResult result) noexcept {
+  return nybler_result_string(result);
+}
+
+inline const char *backend_string(Backend backend) noexcept {
+  return nybler_backend_string(static_cast<NyblerBackend>(backend));
+}
 
 struct Version {
   std::uint32_t number;

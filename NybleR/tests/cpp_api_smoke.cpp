@@ -14,11 +14,11 @@ int check(bool condition, const char *message) {
 }
 
 /* Compile-only coverage for the additive frame-loop wrapper. */
-void frame_loop_wrapper_syntax(nybler::Surface &surface) {
+[[maybe_unused]] void frame_loop_wrapper_syntax(nybler::Surface &surface) {
   nybler::NyFrameLoopOptions options{};
   options.version = 1;
-  options.flags = static_cast<std::uint32_t>(nybler::FrameLoopFlag::PollEvents) |
-    static_cast<std::uint32_t>(nybler::FrameLoopFlag::Present);
+  options.flags = nybler::flags(
+    nybler::FrameLoopFlag::PollEvents, nybler::FrameLoopFlag::Present);
   surface.set_event_callback(nullptr, nullptr);
   surface.bind_event_document(nullptr, nullptr);
   surface.set_should_close(false);
@@ -26,6 +26,18 @@ void frame_loop_wrapper_syntax(nybler::Surface &surface) {
   (void)surface.run_loop(nullptr, nullptr);
 }
 
+static_assert(
+  NYBLER_VERSION_NUMBER ==
+    static_cast<std::uint32_t>((NYBLER_VERSION_MAJOR << 24) |
+                               (NYBLER_VERSION_MINOR << 16) |
+                               NYBLER_VERSION_PATCH),
+  "public C++ wrapper must expose the compile-time version"
+);
+static_assert(
+  nybler::flags(nybler::BufferUsage::Vertex, nybler::BufferUsage::CopyDst) ==
+    (NYBLER_BUFFER_USAGE_VERTEX | NYBLER_BUFFER_USAGE_COPY_DST),
+  "typed flag helpers must match C usage masks"
+);
 static_assert(
   std::is_move_constructible<nybler::RenderPassEncoder>::value &&
     std::is_move_assignable<nybler::RenderPassEncoder>::value,
@@ -38,7 +50,7 @@ static_assert(
 );
 
 /* Compile-only coverage for the additive compute wrapper. */
-void compute_wrapper_syntax(
+[[maybe_unused]] void compute_wrapper_syntax(
   nybler::CommandEncoder &encoder,
   nybler::Buffer &source,
   nybler::Buffer &destination,
@@ -68,7 +80,7 @@ void compute_wrapper_syntax(
 }
 
 /* Compile-only coverage for the additive retained-vertex wrapper. */
-void vertex_arena_wrapper_syntax(nybler::NyCanvas &canvas) {
+[[maybe_unused]] void vertex_arena_wrapper_syntax(nybler::NyCanvas &canvas) {
   NyblerVertexArenaDescriptor descriptor{};
   descriptor.version = 1;
   descriptor.initial_vertex_capacity = 256;

@@ -1,29 +1,33 @@
 #include "nybler/nybler.h"
 
-#ifndef NYBLER_VERSION_MAJOR
-#define NYBLER_VERSION_MAJOR 0
-#endif
-#ifndef NYBLER_VERSION_MINOR
-#define NYBLER_VERSION_MINOR 1
-#endif
-#ifndef NYBLER_VERSION_PATCH
-#define NYBLER_VERSION_PATCH 0
-#endif
-
-#define NYBLER_STRINGIFY_IMPL(x) #x
-#define NYBLER_STRINGIFY(x) NYBLER_STRINGIFY_IMPL(x)
-
-#define NYBLER_VERSION_TEXT \
-  NYBLER_STRINGIFY(NYBLER_VERSION_MAJOR) "." \
-  NYBLER_STRINGIFY(NYBLER_VERSION_MINOR) "." \
-  NYBLER_STRINGIFY(NYBLER_VERSION_PATCH)
-
 const char *nybler_version_string(void) {
-  return NYBLER_VERSION_TEXT;
+  return NYBLER_VERSION_STRING;
 }
 
 uint32_t nybler_version_number(void) {
-  return ((uint32_t)NYBLER_VERSION_MAJOR << 24) |
-         ((uint32_t)NYBLER_VERSION_MINOR << 16) |
-         (uint32_t)NYBLER_VERSION_PATCH;
+  return NYBLER_VERSION_NUMBER;
+}
+
+const char *nybler_result_string(NyblerResult result) {
+  switch (result) {
+    case NYBLER_OK: return "ok";
+    case NYBLER_ERROR_INVALID_ARGUMENT: return "invalid argument";
+    case NYBLER_ERROR_UNSUPPORTED: return "unsupported";
+    case NYBLER_ERROR_OUT_OF_MEMORY: return "out of memory";
+    case NYBLER_ERROR_BACKEND_UNAVAILABLE: return "backend unavailable";
+    default: return "unknown";
+  }
+}
+
+const char *nybler_backend_string(NyblerBackend backend) {
+  switch (backend) {
+    case NYBLER_BACKEND_AUTO: return "auto";
+    case NYBLER_BACKEND_MESA_VULKAN: return "vulkan";
+    case NYBLER_BACKEND_MESA_GL: return "opengl";
+    case NYBLER_BACKEND_NULL: return "null";
+    case NYBLER_BACKEND_METAL: return "metal";
+    case NYBLER_BACKEND_VULKAN: return "vulkan";
+    case NYBLER_BACKEND_SOFTWARE: return "software";
+    default: return "unknown";
+  }
 }

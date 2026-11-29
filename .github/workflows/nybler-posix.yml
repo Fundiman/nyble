@@ -23,6 +23,7 @@ on:
       - "NybleR/src/**"
       - "NybleR/include/**"
       - "NybleR/tests/**"
+      - "NybleR/examples/**"
       - "NybleR/tools/**"
       - "NybleR/cmake/**"
       - "third_party/lexbor"
@@ -34,6 +35,7 @@ on:
       - "NybleR/src/**"
       - "NybleR/include/**"
       - "NybleR/tests/**"
+      - "NybleR/examples/**"
       - "NybleR/tools/**"
       - "NybleR/cmake/**"
       - "third_party/lexbor"
@@ -530,21 +532,6 @@ jobs:
           }
           EOF
 
-          cat > build/posix-ci/version_smoke.c <<'EOF'
-          #include "nybler/nybler.h"
-          #include <stdint.h>
-          #include <stdio.h>
-          #include <string.h>
-
-          int main(void) {
-            const char *version = nybler_version_string();
-            if (!version || strcmp(version, "0.1.0") != 0) return 1;
-            if (nybler_version_number() != 0x00010000u) return 2;
-            puts("nybler version smoke: 0.1.0");
-            return 0;
-          }
-          EOF
-
           PREFIX="$PWD/build/local"
           CC="${CC:-clang}"
           CXX="${CXX:-clang++}"
@@ -579,16 +566,25 @@ jobs:
             "$LEXBOR_LIB" -lm -ldl -lpthread
 
           for test in version dom layout shader bind_group resources compute vertex_arena mesa present frame_loop paint text; do
-            test_source="tests/${test}_smoke.c"
-            if [ "$test" = "version" ]; then
-              test_source="build/posix-ci/version_smoke.c"
-            fi
             $CC $CFLAGS -c -o "build/posix-ci/${test}_smoke.o" \
-              "$test_source"
+              "tests/${test}_smoke.c"
             $CC -o "build/posix-ci/${test}_smoke" \
               "build/posix-ci/${test}_smoke.o" $OBJECTS \
               "$LEXBOR_LIB" -lm -ldl -lpthread
           done
+
+          # Compile/link the tracked quick-start examples so the SDK samples
+          # stay buildable even where the stubbed backends cannot run them.
+          $CC $CFLAGS -c -o build/posix-ci/offscreen_clear_example.o \
+            examples/offscreen_clear.c
+          $CC -o build/posix-ci/offscreen_clear_example \
+            build/posix-ci/offscreen_clear_example.o $OBJECTS \
+            "$LEXBOR_LIB" -lm -ldl -lpthread
+          $CXX $CXXFLAGS -c -o build/posix-ci/paint_rect_example.o \
+            examples/paint_rect.cpp
+          $CXX -o build/posix-ci/paint_rect_example \
+            build/posix-ci/paint_rect_example.o $OBJECTS \
+            "$LEXBOR_LIB" -lm -ldl -lpthread
 
           # Compile/link-only: bind_group/resources/mesa/paint/text assert
           # backend, pixel, or Trex glyph behavior that the stubs above

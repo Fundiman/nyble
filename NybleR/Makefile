@@ -122,7 +122,8 @@ TREX_STAMP := $(STAMP_DIR)/trex.stamp
 NYBLER_STAMP := $(STAMP_DIR)/nybler.stamp
 NYBLER_SOURCES := $(wildcard $(CURDIR)/src/*.c $(CURDIR)/src/*.cpp \
 	$(CURDIR)/src/*.mm $(CURDIR)/src/*.h $(CURDIR)/include/nybler/*.h \
-	$(CURDIR)/include/nybler/*.hpp $(CURDIR)/CMakeLists.txt)
+	$(CURDIR)/include/nybler/*.hpp $(CURDIR)/cmake/*.in \
+	$(CURDIR)/CMakeLists.txt)
 
 WINFLEXBISON_VERSION ?= 2.5.25
 WINFLEXBISON_URL ?= https://github.com/lexxmark/winflexbison/releases/download/v$(WINFLEXBISON_VERSION)/win_flex_bison-$(WINFLEXBISON_VERSION).zip
@@ -136,6 +137,7 @@ MESA_ARGS ?= -Dllvm=disabled -Dgallium-drivers=softpipe -Dvulkan-drivers=[] -Deg
 DOM_SMOKE_BIN := $(CURDIR)/$(BUILD)/dom-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 LAYOUT_SMOKE_BIN := $(CURDIR)/$(BUILD)/layout-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 SHADER_SMOKE_BIN := $(CURDIR)/$(BUILD)/shader-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
+VERSION_SMOKE_BIN := $(CURDIR)/$(BUILD)/version-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 BIND_GROUP_SMOKE_BIN := $(CURDIR)/$(BUILD)/bind-group-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 RESOURCES_SMOKE_BIN := $(CURDIR)/$(BUILD)/resources-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 COMPUTE_SMOKE_BIN := $(CURDIR)/$(BUILD)/compute-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
@@ -146,10 +148,13 @@ FRAME_LOOP_SMOKE_BIN := $(CURDIR)/$(BUILD)/frame-loop-smoke$(if $(filter Windows
 PAINT_SMOKE_BIN := $(CURDIR)/$(BUILD)/paint-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 TEXT_SMOKE_BIN := $(CURDIR)/$(BUILD)/text-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 CPP_API_SMOKE_BIN := $(CURDIR)/$(BUILD)/cpp-api-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
+OFFSCREEN_EXAMPLE_BIN := $(CURDIR)/$(BUILD)/offscreen-clear-example$(if $(filter Windows_NT,$(OS)),.exe,)
+PAINT_RECT_EXAMPLE_BIN := $(CURDIR)/$(BUILD)/paint-rect-example$(if $(filter Windows_NT,$(OS)),.exe,)
 ifeq ($(OS),Windows_NT)
 DOM_SMOKE_OBJ := $(CURDIR)/$(BUILD)/dom-smoke.obj
 LAYOUT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/layout-smoke.obj
 SHADER_SMOKE_OBJ := $(CURDIR)/$(BUILD)/shader-smoke.obj
+VERSION_SMOKE_OBJ := $(CURDIR)/$(BUILD)/version-smoke.obj
 BIND_GROUP_SMOKE_OBJ := $(CURDIR)/$(BUILD)/bind-group-smoke.obj
 RESOURCES_SMOKE_OBJ := $(CURDIR)/$(BUILD)/resources-smoke.obj
 COMPUTE_SMOKE_OBJ := $(CURDIR)/$(BUILD)/compute-smoke.obj
@@ -160,6 +165,8 @@ FRAME_LOOP_SMOKE_OBJ := $(CURDIR)/$(BUILD)/frame-loop-smoke.obj
 PAINT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/paint-smoke.obj
 TEXT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/text-smoke.obj
 CPP_API_SMOKE_OBJ := $(CURDIR)/$(BUILD)/cpp-api-smoke.obj
+OFFSCREEN_EXAMPLE_OBJ := $(CURDIR)/$(BUILD)/offscreen-clear-example.obj
+PAINT_RECT_EXAMPLE_OBJ := $(CURDIR)/$(BUILD)/paint-rect-example.obj
 LEXBOR_LIB ?= $(PREFIX)/lib/lexbor_static.lib
 NYBLER_LIB ?= $(NYBLER_BUILD)/nybler.lib
 NYBLER_TINT_LIBS = $(wildcard $(PREFIX)/lib/tint*.lib)
@@ -178,6 +185,7 @@ else
 DOM_SMOKE_OBJ := $(CURDIR)/$(BUILD)/dom-smoke.o
 LAYOUT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/layout-smoke.o
 SHADER_SMOKE_OBJ := $(CURDIR)/$(BUILD)/shader-smoke.o
+VERSION_SMOKE_OBJ := $(CURDIR)/$(BUILD)/version-smoke.o
 BIND_GROUP_SMOKE_OBJ := $(CURDIR)/$(BUILD)/bind-group-smoke.o
 RESOURCES_SMOKE_OBJ := $(CURDIR)/$(BUILD)/resources-smoke.o
 COMPUTE_SMOKE_OBJ := $(CURDIR)/$(BUILD)/compute-smoke.o
@@ -188,6 +196,8 @@ FRAME_LOOP_SMOKE_OBJ := $(CURDIR)/$(BUILD)/frame-loop-smoke.o
 PAINT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/paint-smoke.o
 TEXT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/text-smoke.o
 CPP_API_SMOKE_OBJ := $(CURDIR)/$(BUILD)/cpp-api-smoke.o
+OFFSCREEN_EXAMPLE_OBJ := $(CURDIR)/$(BUILD)/offscreen-clear-example.o
+PAINT_RECT_EXAMPLE_OBJ := $(CURDIR)/$(BUILD)/paint-rect-example.o
 LEXBOR_LIB ?= $(PREFIX)/lib/liblexbor_static.a
 NYBLER_LIB ?= $(NYBLER_BUILD)/libnybler.a
 NYBLER_TINT_LIBS = $(wildcard $(PREFIX)/lib/libtint*.a)
@@ -199,7 +209,7 @@ NYBLER_LINK_TINT = $(NYBLER_LINK_GROUP_START) $(NYBLER_TINT_LIBS) \
 NYBLER_LINK_TREX = $(NYBLER_LINK_GROUP_START) $(PREFIX)/lib/libtrex.a $(PREFIX)/lib/libfreetype.a $(PREFIX)/lib/libharfbuzz.a $(NYBLER_LINK_GROUP_END)
 endif
 
-.PHONY: all deps lexbor tint glfw glslang mesa trex nybler dom-smoke layout-smoke shader-smoke bind-group-smoke resources-smoke compute-smoke mesa-smoke present-smoke frame-loop-smoke paint-smoke text-smoke cpp-api-smoke check clean
+.PHONY: all help deps lexbor tint glfw glslang mesa trex nybler version-smoke dom-smoke layout-smoke shader-smoke bind-group-smoke resources-smoke compute-smoke vertex-arena-smoke mesa-smoke present-smoke frame-loop-smoke paint-smoke text-smoke cpp-api-smoke offscreen-clear-example paint-rect-example examples check clean
 
 all: deps nybler
 
@@ -495,8 +505,49 @@ cpp-api-smoke: nybler lexbor trex
 		$(NYBLER_LIB) $(LEXBOR_LIB) $(NYBLER_LINK_TINT) $(NYBLER_LINK_TREX)
 	$(NYBLER_PATH_ENV) $(CPP_API_SMOKE_BIN) "$(TREX_SRC)/examples/fonts/Roboto-Regular.ttf"
 
-check: nybler dom-smoke layout-smoke shader-smoke bind-group-smoke resources-smoke compute-smoke vertex-arena-smoke mesa-smoke present-smoke frame-loop-smoke paint-smoke text-smoke cpp-api-smoke
+version-smoke: nybler lexbor
+	$(CMAKE) -E make_directory $(CURDIR)/$(BUILD)
+	$(NYBLER_CC) -std=c11 \
+		-I$(CURDIR)/include \
+		-c -o $(VERSION_SMOKE_OBJ) $(CURDIR)/tests/version_smoke.c
+	$(NYBLER_CXX) $(NYBLER_CXX_LINK_FLAGS) \
+		-o $(VERSION_SMOKE_BIN) $(VERSION_SMOKE_OBJ) \
+		$(NYBLER_LIB) $(LEXBOR_LIB) $(NYBLER_LINK_TINT) $(NYBLER_LINK_TREX)
+	$(NYBLER_PATH_ENV) $(VERSION_SMOKE_BIN)
+
+offscreen-clear-example: nybler lexbor
+	$(CMAKE) -E make_directory $(CURDIR)/$(BUILD)
+	$(NYBLER_CC) -std=c11 \
+		-I$(CURDIR)/include \
+		-c -o $(OFFSCREEN_EXAMPLE_OBJ) $(CURDIR)/examples/offscreen_clear.c
+	$(NYBLER_CXX) $(NYBLER_CXX_LINK_FLAGS) \
+		-o $(OFFSCREEN_EXAMPLE_BIN) $(OFFSCREEN_EXAMPLE_OBJ) \
+		$(NYBLER_LIB) $(LEXBOR_LIB) $(NYBLER_LINK_TINT) $(NYBLER_LINK_TREX)
+	$(NYBLER_PATH_ENV) $(OFFSCREEN_EXAMPLE_BIN)
+
+paint-rect-example: nybler lexbor trex
+	$(CMAKE) -E make_directory $(CURDIR)/$(BUILD)
+	$(NYBLER_CXX) -std=c++17 $(NYBLER_CXX_RUNTIME_FLAGS) -I$(CURDIR)/include \
+		-c -o $(PAINT_RECT_EXAMPLE_OBJ) $(CURDIR)/examples/paint_rect.cpp
+	$(NYBLER_CXX) $(NYBLER_CXX_RUNTIME_FLAGS) $(NYBLER_CXX_LINK_FLAGS) \
+		-o $(PAINT_RECT_EXAMPLE_BIN) $(PAINT_RECT_EXAMPLE_OBJ) \
+		$(NYBLER_LIB) $(LEXBOR_LIB) $(NYBLER_LINK_TINT) $(NYBLER_LINK_TREX)
+	$(NYBLER_PATH_ENV) $(PAINT_RECT_EXAMPLE_BIN)
+
+examples: offscreen-clear-example paint-rect-example
+
+check: nybler dom-smoke layout-smoke shader-smoke bind-group-smoke resources-smoke compute-smoke vertex-arena-smoke mesa-smoke present-smoke frame-loop-smoke paint-smoke text-smoke cpp-api-smoke version-smoke examples
 	@echo "NybleR C API version: $$($(CMAKE) -P $(CURDIR)/cmake/print-version.cmake 2>/dev/null || echo unversioned)"
+
+help:
+	@echo "NybleR targets:"
+	@echo "  deps                  build all local dependencies"
+	@echo "  nybler                build/install the native C/C++ library and package metadata"
+	@echo "  examples              build and run the C and C++ quick-start examples"
+	@echo "  check                 build library, run smokes, and run examples"
+	@echo "  clean                 remove local build outputs"
+	@echo "Variables: NYBLER_JOBS, NYBLER_CC, NYBLER_CXX, PREFIX, BUILD,"
+	@echo "           BUILD_TYPE, CMAKE_GENERATOR, MESA_ARGS"
 
 clean:
 	$(CMAKE) -E remove_directory $(CURDIR)/$(BUILD)

@@ -1,0 +1,11 @@
+prefix=${pcfiledir}/../..
+exec_prefix=${prefix}
+libdir=${prefix}/@NYBLER_INSTALL_LIBDIR@
+includedir=${prefix}/@NYBLER_INSTALL_INCLUDEDIR@
+
+Name: nybler
+Description: Native C/C++ renderer for Nyble
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} -lnybler
+Libs.private: @NYBLER_PC_LIBS_PRIVATE@
+Cflags: -I${includedir}

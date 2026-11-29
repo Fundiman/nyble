@@ -1,0 +1,53 @@
+@PACKAGE_INIT@
+
+# Imported target for the installed static NybleR library. Dependency paths are
+# rebuilt relative to the package prefix, so the install tree stays relocatable.
+# The static library contains C++ translation units and C++ dependencies, so the
+# target advertises CXX even when consumer source files are C.
+
+set_and_check(_nybler_include_dir "@PACKAGE_NYBLER_INSTALL_INCLUDEDIR@")
+set_and_check(_nybler_library_dir "@PACKAGE_NYBLER_INSTALL_LIBDIR@")
+
+if(NOT TARGET nybler::nybler)
+  add_library(nybler::nybler STATIC IMPORTED)
+
+  set(_nybler_link_libraries)
+  foreach(_nybler_dependency_name IN LISTS "@NYBLER_DEPENDENCY_NAMES@")
+    list(APPEND _nybler_link_libraries
+      "${_nybler_library_dir}/${CMAKE_STATIC_LIBRARY_PREFIX}${_nybler_dependency_name}${CMAKE_STATIC_LIBRARY_SUFFIX}")
+  endforeach()
+  set(_nybler_apple_frameworks "@NYBLER_APPLE_FRAMEWORKS@")
+  if(_nybler_apple_frameworks)
+    list(APPEND _nybler_link_libraries ${_nybler_apple_frameworks})
+  endif()
+
+  set_target_properties(nybler::nybler PROPERTIES
+    IMPORTED_LOCATION
+      "${_nybler_library_dir}/${CMAKE_STATIC_LIBRARY_PREFIX}nybler${CMAKE_STATIC_LIBRARY_SUFFIX}"
+    IMPORTED_LINK_INTERFACE_LANGUAGES "C;CXX"
+    INTERFACE_INCLUDE_DIRECTORIES "${_nybler_include_dir}"
+    INTERFACE_LINK_DIRECTORIES "${_nybler_library_dir}")
+
+  if(@NYBLER_LINK_GROUP@)
+    # ELF static Abseil archives have circular references. One group pass is
+    # sufficient; the repeated list mirrors the local Makefile link line.
+    set_property(TARGET nybler::nybler PROPERTY INTERFACE_LINK_LIBRARIES
+      "@NYBLER_LINK_GROUP_START@"
+      ${_nybler_link_libraries} ${_nybler_link_libraries}
+      "@NYBLER_LINK_GROUP_END@")
+  else()
+    # Non-ELF linkers have no --start-group/--end-group. Repeat the archives so
+    # circular Abseil references resolve in a single link pass.
+    set_property(TARGET nybler::nybler PROPERTY INTERFACE_LINK_LIBRARIES
+      ${_nybler_link_libraries} ${_nybler_link_libraries})
+  endif()
+
+  unset(_nybler_link_libraries)
+  unset(_nybler_apple_frameworks)
+  unset(_nybler_dependency_name)
+endif()
+
+unset(_nybler_include_dir)
+unset(_nybler_library_dir)
+
+check_required_components(nybler)
