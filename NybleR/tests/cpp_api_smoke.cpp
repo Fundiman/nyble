@@ -294,6 +294,97 @@ static_assert(
   (void)encoder.generate_mipmaps(texture.native_handle());
 }
 
+/* Compile-only coverage for the additive developer-experience wrapper. */
+[[maybe_unused]] void developer_experience_wrapper_syntax(
+  NyblerDevice *device,
+  nybler::NyPicture &picture,
+  nybler::NyCanvas &canvas,
+  nybler::CommandEncoder &encoder,
+  const nybler::NyViewport &viewport,
+  const NyblerRenderPassDescriptor &render_pass
+) {
+  static_assert(
+    nybler::flags(nybler::ShaderReloadFlag::ValidateOnly) ==
+      NYBLER_SHADER_RELOAD_FLAG_VALIDATE_ONLY,
+    "typed shader reload flags must match C flags"
+  );
+  static_assert(
+    nybler::flags(
+      nybler::DebugOverlayFlag::Frame, nybler::DebugOverlayFlag::Text) ==
+      (NYBLER_DEBUG_OVERLAY_FLAG_FRAME | NYBLER_DEBUG_OVERLAY_FLAG_TEXT),
+    "typed overlay flags must match C flags"
+  );
+
+  static const char wgsl[] =
+    "@compute @workgroup_size(1)\nfn main() {}\n";
+  nybler::ShaderModule module;
+  (void)nybler::create_shader_module(
+    device, nybler::ShaderFormat::WGSL, wgsl, sizeof(wgsl) - 1,
+    "wrapper module", &module);
+  std::uint32_t version = module.version();
+  std::string error;
+  nybler::NyShaderReloadDescriptor reload_descriptor{};
+  reload_descriptor.version = 1;
+  reload_descriptor.flags = nybler::flags(
+    nybler::ShaderReloadFlag::ValidateOnly);
+  reload_descriptor.format = NYBLER_SHADER_FORMAT_WGSL;
+  reload_descriptor.source = wgsl;
+  reload_descriptor.source_size = sizeof(wgsl) - 1;
+  (void)module.reload(reload_descriptor, &version, &error);
+
+  nybler::NyDebugOverlayDescriptor overlay_descriptor{};
+  overlay_descriptor.version = 1;
+  overlay_descriptor.flags = nybler::flags(
+    nybler::DebugOverlayFlag::Frame,
+    nybler::DebugOverlayFlag::Arena,
+    nybler::DebugOverlayFlag::Text,
+    nybler::DebugOverlayFlag::Shader);
+  nybler::NyDebugOverlay overlay;
+  (void)nybler::create_debug_overlay(device, overlay_descriptor, &overlay);
+  nybler::NyFrameInfo frame{};
+  nybler::NyVertexArenaStats arena{};
+  nybler::NyTextRendererStats text{};
+  overlay.set_frame_info(frame);
+  overlay.set_arena_stats(arena);
+  overlay.set_text_stats(text);
+  overlay.set_shader_version("wrapper", version);
+  (void)overlay.add_line(std::string("hello"));
+  (void)overlay.build(picture);
+  (void)overlay.record(canvas, encoder, viewport, render_pass);
+  overlay.clear_lines();
+
+  nybler::NyFrameCaptureDescriptor capture_descriptor{};
+  capture_descriptor.version = 1;
+  nybler::NyFrameCapture capture;
+  (void)nybler::create_frame_capture(device, capture_descriptor, &capture);
+  const std::vector<nybler::NyRect> dirty_rects{nybler::NyRect{}};
+  (void)capture.begin(frame, viewport, dirty_rects);
+  (void)capture.append_display_list(picture);
+  (void)capture.end();
+  const std::uint8_t *data = nullptr;
+  std::size_t data_size = 0;
+  (void)capture.get_data(&data, &data_size);
+  (void)capture.write_file("unused-wrapper-capture.nyf");
+
+  nybler::NyFrameReplayDescriptor replay_descriptor{};
+  replay_descriptor.version = 1;
+  nybler::NyFrameReplay replay;
+  (void)nybler::create_frame_replay(
+    device, replay_descriptor, data, data_size, &replay);
+  (void)nybler::create_frame_replay_from_file(
+    device, replay_descriptor, "unused-wrapper-capture.nyf", &replay);
+  (void)replay.frame_count();
+  nybler::NyFrameInfo replayed_frame{};
+  nybler::NyViewport replayed_viewport{};
+  NyblerDisplayList *borrowed_list = nullptr;
+  (void)replay.frame_info(0, replayed_frame);
+  (void)replay.viewport(0, replayed_viewport);
+  (void)replay.display_list(0, &borrowed_list);
+  (void)replay.dirty_rect_count(0);
+  (void)replay.dirty_rect(0, 0);
+  (void)replay.record_frame(0, canvas, encoder, render_pass);
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {

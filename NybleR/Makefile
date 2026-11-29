@@ -137,6 +137,9 @@ MESA_ARGS ?= -Dllvm=disabled -Dgallium-drivers=softpipe -Dvulkan-drivers=[] -Deg
 DOM_SMOKE_BIN := $(CURDIR)/$(BUILD)/dom-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 LAYOUT_SMOKE_BIN := $(CURDIR)/$(BUILD)/layout-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 SHADER_SMOKE_BIN := $(CURDIR)/$(BUILD)/shader-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
+SHADER_RELOAD_SMOKE_BIN := $(CURDIR)/$(BUILD)/shader-reload-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
+DEBUG_OVERLAY_SMOKE_BIN := $(CURDIR)/$(BUILD)/debug-overlay-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
+FRAME_CAPTURE_SMOKE_BIN := $(CURDIR)/$(BUILD)/frame-capture-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 VERSION_SMOKE_BIN := $(CURDIR)/$(BUILD)/version-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 BIND_GROUP_SMOKE_BIN := $(CURDIR)/$(BUILD)/bind-group-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 RESOURCES_SMOKE_BIN := $(CURDIR)/$(BUILD)/resources-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
@@ -155,6 +158,9 @@ ifeq ($(OS),Windows_NT)
 DOM_SMOKE_OBJ := $(CURDIR)/$(BUILD)/dom-smoke.obj
 LAYOUT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/layout-smoke.obj
 SHADER_SMOKE_OBJ := $(CURDIR)/$(BUILD)/shader-smoke.obj
+SHADER_RELOAD_SMOKE_OBJ := $(CURDIR)/$(BUILD)/shader-reload-smoke.obj
+DEBUG_OVERLAY_SMOKE_OBJ := $(CURDIR)/$(BUILD)/debug-overlay-smoke.obj
+FRAME_CAPTURE_SMOKE_OBJ := $(CURDIR)/$(BUILD)/frame-capture-smoke.obj
 VERSION_SMOKE_OBJ := $(CURDIR)/$(BUILD)/version-smoke.obj
 BIND_GROUP_SMOKE_OBJ := $(CURDIR)/$(BUILD)/bind-group-smoke.obj
 RESOURCES_SMOKE_OBJ := $(CURDIR)/$(BUILD)/resources-smoke.obj
@@ -187,6 +193,9 @@ else
 DOM_SMOKE_OBJ := $(CURDIR)/$(BUILD)/dom-smoke.o
 LAYOUT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/layout-smoke.o
 SHADER_SMOKE_OBJ := $(CURDIR)/$(BUILD)/shader-smoke.o
+SHADER_RELOAD_SMOKE_OBJ := $(CURDIR)/$(BUILD)/shader-reload-smoke.o
+DEBUG_OVERLAY_SMOKE_OBJ := $(CURDIR)/$(BUILD)/debug-overlay-smoke.o
+FRAME_CAPTURE_SMOKE_OBJ := $(CURDIR)/$(BUILD)/frame-capture-smoke.o
 VERSION_SMOKE_OBJ := $(CURDIR)/$(BUILD)/version-smoke.o
 BIND_GROUP_SMOKE_OBJ := $(CURDIR)/$(BUILD)/bind-group-smoke.o
 RESOURCES_SMOKE_OBJ := $(CURDIR)/$(BUILD)/resources-smoke.o
@@ -212,7 +221,7 @@ NYBLER_LINK_TINT = $(NYBLER_LINK_GROUP_START) $(NYBLER_TINT_LIBS) \
 NYBLER_LINK_TREX = $(NYBLER_LINK_GROUP_START) $(PREFIX)/lib/libtrex.a $(PREFIX)/lib/libfreetype.a $(PREFIX)/lib/libharfbuzz.a $(NYBLER_LINK_GROUP_END)
 endif
 
-.PHONY: all help deps lexbor tint glfw glslang mesa trex nybler version-smoke dom-smoke layout-smoke shader-smoke bind-group-smoke resources-smoke compute-smoke vertex-arena-smoke mesa-smoke present-smoke timestamp-smoke frame-loop-smoke paint-smoke text-smoke cpp-api-smoke offscreen-clear-example paint-rect-example examples check clean
+.PHONY: all help deps lexbor tint glfw glslang mesa trex nybler version-smoke dom-smoke layout-smoke shader-smoke shader-reload-smoke debug-overlay-smoke frame-capture-smoke bind-group-smoke resources-smoke compute-smoke vertex-arena-smoke mesa-smoke present-smoke timestamp-smoke frame-loop-smoke paint-smoke text-smoke cpp-api-smoke offscreen-clear-example paint-rect-example examples check clean
 
 all: deps nybler
 
@@ -409,6 +418,36 @@ shader-smoke: nybler lexbor
 		$(NYBLER_LIB) $(LEXBOR_LIB) $(NYBLER_LINK_TINT) $(NYBLER_LINK_TREX)
 	$(NYBLER_PATH_ENV) $(SHADER_SMOKE_BIN)
 
+shader-reload-smoke: nybler lexbor
+	$(CMAKE) -E make_directory $(CURDIR)/$(BUILD)
+	$(NYBLER_CC) -std=c11 \
+		-I$(CURDIR)/include \
+		-c -o $(SHADER_RELOAD_SMOKE_OBJ) $(CURDIR)/tests/shader_reload_smoke.c
+	$(NYBLER_CXX) $(NYBLER_CXX_LINK_FLAGS) \
+		-o $(SHADER_RELOAD_SMOKE_BIN) $(SHADER_RELOAD_SMOKE_OBJ) \
+		$(NYBLER_LIB) $(LEXBOR_LIB) $(NYBLER_LINK_TINT) $(NYBLER_LINK_TREX)
+	$(NYBLER_PATH_ENV) $(SHADER_RELOAD_SMOKE_BIN)
+
+debug-overlay-smoke: nybler lexbor
+	$(CMAKE) -E make_directory $(CURDIR)/$(BUILD)
+	$(NYBLER_CC) -std=c11 \
+		-I$(CURDIR)/include \
+		-c -o $(DEBUG_OVERLAY_SMOKE_OBJ) $(CURDIR)/tests/debug_overlay_smoke.c
+	$(NYBLER_CXX) $(NYBLER_CXX_LINK_FLAGS) \
+		-o $(DEBUG_OVERLAY_SMOKE_BIN) $(DEBUG_OVERLAY_SMOKE_OBJ) \
+		$(NYBLER_LIB) $(LEXBOR_LIB) $(NYBLER_LINK_TINT) $(NYBLER_LINK_TREX)
+	$(NYBLER_PATH_ENV) $(DEBUG_OVERLAY_SMOKE_BIN)
+
+frame-capture-smoke: nybler lexbor
+	$(CMAKE) -E make_directory $(CURDIR)/$(BUILD)
+	$(NYBLER_CC) -std=c11 \
+		-I$(CURDIR)/include \
+		-c -o $(FRAME_CAPTURE_SMOKE_OBJ) $(CURDIR)/tests/frame_capture_smoke.c
+	$(NYBLER_CXX) $(NYBLER_CXX_LINK_FLAGS) \
+		-o $(FRAME_CAPTURE_SMOKE_BIN) $(FRAME_CAPTURE_SMOKE_OBJ) \
+		$(NYBLER_LIB) $(LEXBOR_LIB) $(NYBLER_LINK_TINT) $(NYBLER_LINK_TREX)
+	$(NYBLER_PATH_ENV) $(FRAME_CAPTURE_SMOKE_BIN)
+
 bind-group-smoke: nybler lexbor
 	$(CMAKE) -E make_directory $(CURDIR)/$(BUILD)
 	$(NYBLER_CC) -std=c11 \
@@ -549,7 +588,7 @@ paint-rect-example: nybler lexbor trex
 
 examples: offscreen-clear-example paint-rect-example
 
-check: nybler dom-smoke layout-smoke shader-smoke bind-group-smoke resources-smoke compute-smoke vertex-arena-smoke mesa-smoke present-smoke timestamp-smoke frame-loop-smoke paint-smoke text-smoke cpp-api-smoke version-smoke examples
+check: nybler dom-smoke layout-smoke shader-smoke shader-reload-smoke debug-overlay-smoke frame-capture-smoke bind-group-smoke resources-smoke compute-smoke vertex-arena-smoke mesa-smoke present-smoke timestamp-smoke frame-loop-smoke paint-smoke text-smoke cpp-api-smoke version-smoke examples
 	@echo "NybleR C API version: $$($(CMAKE) -P $(CURDIR)/cmake/print-version.cmake 2>/dev/null || echo unversioned)"
 
 help:

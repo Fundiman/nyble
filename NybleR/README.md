@@ -83,6 +83,9 @@ Targets:
 - `dom-smoke` — public `nybler_*` DOM API smoke test: `<h1> hello world </h1>` → `hello world`
 - `layout-smoke` — inline style, block boxes, text runs, and display-list smoke test
 - `shader-smoke` — instance/adapter/device lifecycle and full WGSL → SPIR-V/GLSL compile smoke test
+- `shader-reload-smoke` — transactional WGSL hot reload: descriptor validation, generation counters, diagnostic propagation, and dependent pipeline rebuild
+- `debug-overlay-smoke` — retained overlay lines, frame/arena/text/shader stats, and normal painter display-list emission
+- `frame-capture-smoke` — versioned binary capture/replay round trip in memory and from disk, including dirty rects and copied text
 - `bind-group-smoke` — uniform-buffer, deterministic sampler, and sampled-texture binding with pixel readback across two submissions
 - `resources-smoke` — buffers, textures, views, mipmaps, samplers, bind groups, caches, pools, EX pipelines/passes, command buffers, and queue submission smoke test
 - `compute-smoke` — buffer-to-buffer copies, compute pass encoding, compute layout validation, and software capability rejection smoke test
@@ -97,7 +100,7 @@ Targets:
 - `offscreen-clear-example` — buildable C quick start: headless clear, texture copy, and pixel readback
 - `paint-rect-example` — buildable C++17 quick start: `NyPicture`, `NyCanvas`, and retained vertex arena
 - `examples` — build and run both quick-start examples
-- `check` — run all fifteen smoke tests and both quick-start examples
+- `check` — run all eighteen smoke tests and both quick-start examples
 - `all` — `deps` plus `nybler`
 - `clean` — remove local build outputs
 

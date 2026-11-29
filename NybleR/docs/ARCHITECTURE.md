@@ -39,7 +39,7 @@ The API is WebGPU-shaped for rendering and DOM-shaped for platform work:
 - programmatic display lists with rect and text items
 - instance/adapter/device
 - buffers, textures, samplers
-- shader modules
+- shader modules with transactional WGSL reload
 - bind group layouts and bind groups
 - render/compute pipelines with explicit vertex attributes
 - NybleR NyCanvas over NyPicture display lists
@@ -49,6 +49,8 @@ The API is WebGPU-shaped for rendering and DOM-shaped for platform work:
 - windowed surfaces and presentation through a private GLFW bridge
 - native surface events and monotonic frame-loop callbacks
 - queue submission, texture readback, and surface present
+- debug overlays built from ordinary display-list items
+- versioned frame capture and replay for deterministic display-list playback
 
 `nybler.hpp` stays a thin, header-only layer over that C ABI. GPU objects keep
 WebGPU names (`Buffer`, `Texture`, `Surface`, `CommandEncoder`, `CommandBuffer`); painting
@@ -226,6 +228,31 @@ GL backend as a backend capability error.
 Backend capability checks are not a WGSL subset parser. A shader may compile as
 full WGSL and still be rejected by a specific backend when it uses features that
 the backend cannot express.
+
+## Developer tools
+
+`src/shader_reload.c` adds transactional WGSL hot reload to existing shader
+modules. Reload accepts version 1 descriptors and full WGSL only; validation
+errors return Tint diagnostics and leave the module, its generation, and every
+dependent pipeline untouched. Successful candidates compile to SPIR-V, rebuild
+the original WGSL source and backend-specific pipeline state, then swap all of
+that state into the stable module handle before retiring old backend objects.
+`NYBLER_SHADER_RELOAD_FLAG_VALIDATE_ONLY` diagnoses source without committing it.
+Callers must not reload while commands are recording or in flight.
+
+`src/debug_overlay.c` builds retained overlay statistics and custom lines as
+ordinary `NyblerDisplayItem` rect/text items. The overlay never opens its own
+render pass: `build()` appends to a caller-owned display list and `record()`
+uses a temporary list through `nybler_painter_record()`. That keeps overlays
+on the same painter path as application content and out of the frame loop.
+
+`src/frame_capture.c` stores a versioned, pointer-free `NYBLFRM1` snapshot of
+frame timing, viewport, dirty rects, and copied display-list text. Capture data
+is borrowed from the capture object; replay display lists are borrowed from the
+replay object. `nybler_frame_replay_record_frame()` applies captured dirty rects
+and plays the snapshot through the normal painter, so replay never resubmits raw
+command structs or object pointers. File I/O is local to this source and uses a
+portable `fopen` wrapper on MSVC.
 
 ## Local dependency builds
 

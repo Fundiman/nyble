@@ -270,6 +270,9 @@ typedef struct NyblerLayout NyblerLayout;
 typedef struct NyblerDisplayList NyblerDisplayList;
 typedef struct NyblerPainter NyblerPainter;
 typedef struct NyblerTextRenderer NyblerTextRenderer;
+typedef struct NyblerDebugOverlay NyblerDebugOverlay;
+typedef struct NyblerFrameCapture NyblerFrameCapture;
+typedef struct NyblerFrameReplay NyblerFrameReplay;
 
 typedef struct NyblerRect {
   float x;
@@ -634,6 +637,68 @@ typedef struct NyblerTextRendererStats {
   uint32_t repack_count;
   uint32_t retired_generations;
 } NyblerTextRendererStats;
+
+/* Additive developer-experience descriptors. All use `version == 1` and reject
+ * unknown flags rather than silently ignoring them. */
+typedef enum NyblerShaderReloadFlag {
+  NYBLER_SHADER_RELOAD_FLAG_NONE = 0,
+  NYBLER_SHADER_RELOAD_FLAG_VALIDATE_ONLY = 0x0001
+} NyblerShaderReloadFlag;
+
+/* Reload accepts WGSL so the same source can be rebuilt as SPIR-V, GLSL, and
+ * MSL. A successful reload compiles and validates the new source, rebuilds every
+ * dependent render/compute pipeline, then commits the new module generation.
+ * Failures leave the module and its pipelines unchanged. Diagnostics, when
+ * requested, are released with nybler_string_release(). */
+typedef struct NyblerShaderReloadDescriptor {
+  uint32_t version;
+  uint32_t flags;
+  NyblerShaderFormat format;
+  const void *source;
+  size_t source_size;
+  const char *label;
+} NyblerShaderReloadDescriptor;
+
+typedef enum NyblerDebugOverlayFlag {
+  NYBLER_DEBUG_OVERLAY_FLAG_NONE = 0,
+  NYBLER_DEBUG_OVERLAY_FLAG_FRAME = 0x0001,
+  NYBLER_DEBUG_OVERLAY_FLAG_ARENA = 0x0002,
+  NYBLER_DEBUG_OVERLAY_FLAG_TEXT = 0x0004,
+  NYBLER_DEBUG_OVERLAY_FLAG_SHADER = 0x0008
+} NyblerDebugOverlayFlag;
+
+/* A retained, painter-driven overlay. It builds ordinary rect/text display
+ * items, so it needs no separate GPU path and does not alter the frame loop.
+ * A zero width or line height selects 240 and 14 pixels; max_lines is capped at
+ * 256. */
+typedef struct NyblerDebugOverlayDescriptor {
+  uint32_t version;
+  uint32_t flags;
+  const char *label;
+  float x;
+  float y;
+  float width;
+  float line_height;
+  uint32_t max_lines;
+  NyblerColor background;
+  NyblerColor text_color;
+} NyblerDebugOverlayDescriptor;
+
+/* Frame capture stores a versioned, pointer-free snapshot of display-list
+ * frames: frame timing, viewport, dirty rects, and copied rect/text items.
+ * Replay materializes those snapshots as display lists that can be played by
+ * the normal painter. */
+typedef struct NyblerFrameCaptureDescriptor {
+  uint32_t version;
+  uint32_t flags;
+  const char *label;
+} NyblerFrameCaptureDescriptor;
+
+typedef struct NyblerFrameReplayDescriptor {
+  uint32_t version;
+  uint32_t flags;
+  const char *label;
+} NyblerFrameReplayDescriptor;
 
 typedef struct NyblerInitOptions {
   uint32_t version;
@@ -1462,6 +1527,147 @@ NYBLER_API void nybler_painter_set_text_renderer(
   NyblerPainter *painter,
   NyblerTextRenderer *renderer
 );
+
+/* Shader hot reload. `out_version` receives the module's current generation
+ * even when validation fails. VALIDATE_ONLY compiles and diagnoses without
+ * changing the module or its pipelines. A successful reload keeps the module
+ * handle stable and rebuilds dependent pipelines transactionally. Callers must
+ * not reload while commands are being recorded or are in flight. */
+NYBLER_API uint32_t nybler_shader_module_get_version(
+  const NyblerShaderModule *module
+);
+NYBLER_API NyblerResult nybler_shader_module_reload(
+  NyblerShaderModule *module,
+  const NyblerShaderReloadDescriptor *descriptor,
+  uint32_t *out_version,
+  char **out_error
+);
+
+/* Debug overlay. setters borrow their inputs and copy the values; lines are
+ * copied by add_line() and may contain embedded NULs or exceed the built-in
+ * stats line buffer. build() appends overlay items to an existing display list;
+ * record() builds into a temporary list and plays it through a painter. */
+NYBLER_API NyblerResult nybler_debug_overlay_create(
+  NyblerDevice *device,
+  const NyblerDebugOverlayDescriptor *descriptor,
+  NyblerDebugOverlay **out_overlay
+);
+NYBLER_API void nybler_debug_overlay_set_frame_info(
+  NyblerDebugOverlay *overlay,
+  const NyblerFrameInfo *frame
+);
+NYBLER_API void nybler_debug_overlay_set_arena_stats(
+  NyblerDebugOverlay *overlay,
+  const NyblerVertexArenaStats *stats
+);
+NYBLER_API void nybler_debug_overlay_set_text_stats(
+  NyblerDebugOverlay *overlay,
+  const NyblerTextRendererStats *stats
+);
+NYBLER_API void nybler_debug_overlay_set_shader_version(
+  NyblerDebugOverlay *overlay,
+  const char *label,
+  uint32_t version
+);
+NYBLER_API NyblerResult nybler_debug_overlay_add_line(
+  NyblerDebugOverlay *overlay,
+  const char *text,
+  size_t text_length
+);
+NYBLER_API void nybler_debug_overlay_clear_lines(NyblerDebugOverlay *overlay);
+NYBLER_API NyblerResult nybler_debug_overlay_build(
+  const NyblerDebugOverlay *overlay,
+  NyblerDisplayList *list
+);
+NYBLER_API NyblerResult nybler_debug_overlay_record(
+  NyblerDebugOverlay *overlay,
+  NyblerPainter *painter,
+  NyblerCommandEncoder *encoder,
+  const NyblerViewport *viewport,
+  const NyblerRenderPassDescriptor *render_pass
+);
+NYBLER_API void nybler_debug_overlay_release(NyblerDebugOverlay *overlay);
+
+/* Frame capture/replay. Capture snapshots are in-memory until serialized;
+ * get_data() returns a borrowed buffer owned by the capture. Replay display
+ * lists are borrowed and owned by the replay object. No raw NyblerCommand
+ * structs or object pointers are stored in the format. */
+NYBLER_API NyblerResult nybler_frame_capture_create(
+  NyblerDevice *device,
+  const NyblerFrameCaptureDescriptor *descriptor,
+  NyblerFrameCapture **out_capture
+);
+NYBLER_API NyblerResult nybler_frame_capture_begin(
+  NyblerFrameCapture *capture,
+  const NyblerFrameInfo *frame,
+  const NyblerViewport *viewport,
+  const NyblerRect *dirty_rects,
+  size_t dirty_rect_count
+);
+NYBLER_API NyblerResult nybler_frame_capture_append_display_list(
+  NyblerFrameCapture *capture,
+  const NyblerDisplayList *list
+);
+NYBLER_API NyblerResult nybler_frame_capture_end(NyblerFrameCapture *capture);
+NYBLER_API NyblerResult nybler_frame_capture_get_data(
+  NyblerFrameCapture *capture,
+  const uint8_t **out_data,
+  size_t *out_size
+);
+NYBLER_API NyblerResult nybler_frame_capture_write_file(
+  NyblerFrameCapture *capture,
+  const char *path
+);
+NYBLER_API void nybler_frame_capture_release(NyblerFrameCapture *capture);
+
+NYBLER_API NyblerResult nybler_frame_replay_create(
+  NyblerDevice *device,
+  const NyblerFrameReplayDescriptor *descriptor,
+  const void *data,
+  size_t data_size,
+  NyblerFrameReplay **out_replay
+);
+NYBLER_API NyblerResult nybler_frame_replay_create_from_file(
+  NyblerDevice *device,
+  const NyblerFrameReplayDescriptor *descriptor,
+  const char *path,
+  NyblerFrameReplay **out_replay
+);
+NYBLER_API size_t nybler_frame_replay_get_frame_count(
+  const NyblerFrameReplay *replay
+);
+NYBLER_API NyblerResult nybler_frame_replay_get_frame_info(
+  const NyblerFrameReplay *replay,
+  size_t index,
+  NyblerFrameInfo *out_frame
+);
+NYBLER_API NyblerResult nybler_frame_replay_get_viewport(
+  const NyblerFrameReplay *replay,
+  size_t index,
+  NyblerViewport *out_viewport
+);
+NYBLER_API NyblerResult nybler_frame_replay_get_display_list(
+  const NyblerFrameReplay *replay,
+  size_t index,
+  NyblerDisplayList **out_list
+);
+NYBLER_API size_t nybler_frame_replay_get_dirty_rect_count(
+  const NyblerFrameReplay *replay,
+  size_t index
+);
+NYBLER_API const NyblerRect *nybler_frame_replay_get_dirty_rect(
+  const NyblerFrameReplay *replay,
+  size_t index,
+  size_t rect_index
+);
+NYBLER_API NyblerResult nybler_frame_replay_record_frame(
+  const NyblerFrameReplay *replay,
+  size_t index,
+  NyblerPainter *painter,
+  NyblerCommandEncoder *encoder,
+  const NyblerRenderPassDescriptor *render_pass
+);
+NYBLER_API void nybler_frame_replay_release(NyblerFrameReplay *replay);
 
 #ifdef __cplusplus
 }

@@ -30,6 +30,14 @@ struct NyblerDevice {
   NyblerSurface *surface;
   NyblerBackend backend;
   void *backend_context;
+  /* Pipeline registries used by shader hot reload. Pipelines borrow modules,
+   * so reload walks these lists to rebuild dependent backend state. */
+  NyblerRenderPipeline **render_pipelines;
+  size_t render_pipeline_count;
+  size_t render_pipeline_capacity;
+  NyblerComputePipeline **compute_pipelines;
+  size_t compute_pipeline_count;
+  size_t compute_pipeline_capacity;
 };
 
 struct NyblerShaderModule {
@@ -41,6 +49,8 @@ struct NyblerShaderModule {
   uint8_t *source;
   size_t source_size;
   char *label;
+  /* Incremented only after a reload and all dependent pipelines rebuild. */
+  uint32_t generation;
 };
 
 struct NyblerBuffer {
@@ -371,6 +381,24 @@ uint64_t nybler_internal_monotonic_ns(void);
 void nybler_internal_sleep_ns(uint64_t duration_ns);
 
 void nybler_internal_free_commands(NyblerCommand *commands, size_t count);
+
+/* Device pipeline registries, implemented in resources.c. */
+NyblerResult nybler_device_register_render_pipeline(
+  NyblerDevice *device,
+  NyblerRenderPipeline *pipeline
+);
+void nybler_device_unregister_render_pipeline(
+  NyblerDevice *device,
+  NyblerRenderPipeline *pipeline
+);
+NyblerResult nybler_device_register_compute_pipeline(
+  NyblerDevice *device,
+  NyblerComputePipeline *pipeline
+);
+void nybler_device_unregister_compute_pipeline(
+  NyblerDevice *device,
+  NyblerComputePipeline *pipeline
+);
 #ifdef __cplusplus
 }
 #endif

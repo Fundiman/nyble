@@ -16,6 +16,98 @@ char *nybler_internal_duplicate_string(const char *value) {
   return copy;
 }
 
+static NyblerResult nybler_registry_add(
+  void ***items,
+  size_t *count,
+  size_t *capacity,
+  void *item
+) {
+  void **grown;
+  size_t next;
+
+  if (!items || !count || !capacity || !item) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (*count < *capacity) {
+    (*items)[(*count)++] = item;
+    return NYBLER_OK;
+  }
+  next = *capacity ? *capacity * 2 : 8;
+  if (next <= *capacity || next > SIZE_MAX / sizeof(*grown)) {
+    return NYBLER_ERROR_OUT_OF_MEMORY;
+  }
+  grown = (void **)realloc(*items, next * sizeof(*grown));
+  if (!grown) return NYBLER_ERROR_OUT_OF_MEMORY;
+  *items = grown;
+  *capacity = next;
+  (*items)[(*count)++] = item;
+  return NYBLER_OK;
+}
+
+static void nybler_registry_remove(
+  void **items,
+  size_t *count,
+  void *item
+) {
+  size_t i;
+
+  if (!items || !count || !item) return;
+  for (i = 0; i < *count; ++i) {
+    if (items[i] == item) {
+      memmove(&items[i], &items[i + 1],
+        ((*count - i - 1) * sizeof(*items)));
+      --*count;
+      return;
+    }
+  }
+}
+
+NyblerResult nybler_device_register_render_pipeline(
+  NyblerDevice *device,
+  NyblerRenderPipeline *pipeline
+) {
+  if (!device || !pipeline) return NYBLER_ERROR_INVALID_ARGUMENT;
+  return nybler_registry_add(
+    (void ***)&device->render_pipelines,
+    &device->render_pipeline_count,
+    &device->render_pipeline_capacity,
+    pipeline);
+}
+
+void nybler_device_unregister_render_pipeline(
+  NyblerDevice *device,
+  NyblerRenderPipeline *pipeline
+) {
+  if (!device) return;
+  nybler_registry_remove(
+    (void **)device->render_pipelines,
+    &device->render_pipeline_count,
+    pipeline);
+}
+
+NyblerResult nybler_device_register_compute_pipeline(
+  NyblerDevice *device,
+  NyblerComputePipeline *pipeline
+) {
+  if (!device || !pipeline) return NYBLER_ERROR_INVALID_ARGUMENT;
+  return nybler_registry_add(
+    (void ***)&device->compute_pipelines,
+    &device->compute_pipeline_count,
+    &device->compute_pipeline_capacity,
+    pipeline);
+}
+
+void nybler_device_unregister_compute_pipeline(
+  NyblerDevice *device,
+  NyblerComputePipeline *pipeline
+) {
+  if (!device) return;
+  nybler_registry_remove(
+    (void **)device->compute_pipelines,
+    &device->compute_pipeline_count,
+    pipeline);
+}
+
 void nybler_internal_free_commands(NyblerCommand *commands, size_t count) {
   size_t i;
 
@@ -1161,6 +1253,11 @@ static NyblerResult nybler_create_render_pipeline(
     nybler_render_pipeline_release(pipeline);
     return result;
   }
+  result = nybler_device_register_render_pipeline(device, pipeline);
+  if (result != NYBLER_OK) {
+    nybler_render_pipeline_release(pipeline);
+    return result;
+  }
   *out_pipeline = pipeline;
   return NYBLER_OK;
 }
@@ -1193,6 +1290,7 @@ NyblerResult nybler_device_create_render_pipeline_ex(
 
 void nybler_render_pipeline_release(NyblerRenderPipeline *pipeline) {
   if (!pipeline) return;
+  nybler_device_unregister_render_pipeline(pipeline->device, pipeline);
   nybler_backend_destroy_pipeline(pipeline);
   free(pipeline->vertex_glsl);
   free(pipeline->fragment_glsl);
@@ -1254,12 +1352,18 @@ NyblerResult nybler_device_create_compute_pipeline(
     nybler_compute_pipeline_release(pipeline);
     return result;
   }
+  result = nybler_device_register_compute_pipeline(device, pipeline);
+  if (result != NYBLER_OK) {
+    nybler_compute_pipeline_release(pipeline);
+    return result;
+  }
   *out_pipeline = pipeline;
   return NYBLER_OK;
 }
 
 void nybler_compute_pipeline_release(NyblerComputePipeline *pipeline) {
   if (!pipeline) return;
+  nybler_device_unregister_compute_pipeline(pipeline->device, pipeline);
   nybler_backend_destroy_compute_pipeline(pipeline);
   free(pipeline->label);
   free(pipeline->entry_point);

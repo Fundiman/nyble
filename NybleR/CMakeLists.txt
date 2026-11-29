@@ -62,7 +62,9 @@ get_filename_component(NYBLER_ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE
 set(NYBLER_SOURCES
   src/backend_dispatch.c
   src/backend_loader.c
+  src/debug_overlay.c
   src/document.c
+  src/frame_capture.c
   src/glfw_window.c
   src/layout.c
   src/instance.c
@@ -70,6 +72,7 @@ set(NYBLER_SOURCES
   src/paint.c
   src/resources.c
   src/shader_bridge.cpp
+  src/shader_reload.c
   src/surface.c
   src/text.cpp
   src/vulkan_backend.c

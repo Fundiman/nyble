@@ -42,6 +42,11 @@ using NyDescriptorPoolDescriptor = NyblerDescriptorPoolDescriptor;
 using NyQuerySetDescriptor = NyblerQuerySetDescriptor;
 using NyTextRendererDescriptorEx = NyblerTextRendererDescriptorEx;
 using NyTextRendererStats = NyblerTextRendererStats;
+using NyVertexArenaStats = NyblerVertexArenaStats;
+using NyShaderReloadDescriptor = NyblerShaderReloadDescriptor;
+using NyDebugOverlayDescriptor = NyblerDebugOverlayDescriptor;
+using NyFrameCaptureDescriptor = NyblerFrameCaptureDescriptor;
+using NyFrameReplayDescriptor = NyblerFrameReplayDescriptor;
 
 /* A minimal paint description. It carries the color slot without adding a new
  * rendering path: callers pass it where a NyblerColor is expected. */
@@ -209,6 +214,19 @@ enum class TextRendererFlag : std::uint32_t {
   IncludeAscii = NYBLER_TEXT_RENDERER_FLAG_INCLUDE_ASCII,
 };
 
+enum class ShaderReloadFlag : std::uint32_t {
+  None = NYBLER_SHADER_RELOAD_FLAG_NONE,
+  ValidateOnly = NYBLER_SHADER_RELOAD_FLAG_VALIDATE_ONLY,
+};
+
+enum class DebugOverlayFlag : std::uint32_t {
+  None = NYBLER_DEBUG_OVERLAY_FLAG_NONE,
+  Frame = NYBLER_DEBUG_OVERLAY_FLAG_FRAME,
+  Arena = NYBLER_DEBUG_OVERLAY_FLAG_ARENA,
+  Text = NYBLER_DEBUG_OVERLAY_FLAG_TEXT,
+  Shader = NYBLER_DEBUG_OVERLAY_FLAG_SHADER,
+};
+
 /* Small flag operators keep callers from sprinkling static_cast across event
  * modifiers, frame-loop options, and descriptor usage fields. They are enabled
  * only for the flag enums declared above via a trait, so no preprocessing macro
@@ -233,6 +251,10 @@ template <>
 struct is_flag_enum<PresentMode> : std::true_type {};
 template <>
 struct is_flag_enum<TextRendererFlag> : std::true_type {};
+template <>
+struct is_flag_enum<ShaderReloadFlag> : std::true_type {};
+template <>
+struct is_flag_enum<DebugOverlayFlag> : std::true_type {};
 
 template <typename T>
 inline constexpr bool is_flag_enum_v = is_flag_enum<T>::value;
@@ -563,6 +585,35 @@ class RenderPipeline
   : public detail::OwnedHandle<NyblerRenderPipeline, nybler_render_pipeline_release> {
   public:
    using OwnedHandle::OwnedHandle;
+};
+
+/* Shader modules keep WebGPU naming. Reload keeps the handle stable and
+ * rebuilds dependent pipelines transactionally; callers must not reload while
+ * commands are recording or in flight. */
+class ShaderModule
+  : public detail::OwnedHandle<NyblerShaderModule, nybler_shader_module_release> {
+  public:
+   using OwnedHandle::OwnedHandle;
+
+   [[nodiscard]] std::uint32_t version() const noexcept {
+     return nybler_shader_module_get_version(handle_);
+   }
+
+   NyblerResult reload(
+     const NyShaderReloadDescriptor &descriptor,
+     std::uint32_t *out_version = nullptr,
+     std::string *out_error = nullptr
+   ) {
+     char *raw_error = nullptr;
+     const NyblerResult result = nybler_shader_module_reload(
+       handle_, &descriptor, out_version, out_error ? &raw_error : nullptr);
+     if (out_error) {
+       if (raw_error) *out_error = raw_error;
+       else out_error->clear();
+     }
+     nybler_string_release(raw_error);
+     return result;
+   }
 };
 
 class Device : public detail::BorrowedHandle<NyblerDevice> {
@@ -1236,6 +1287,140 @@ class NyCanvas : public detail::OwnedHandle<NyblerPainter, nybler_painter_releas
   }
 };
 
+/* Developer tools keep Ny-prefixed names: they are neither GPU resources nor
+ * painting primitives. Overlay items are ordinary NyPicture display items. */
+class NyDebugOverlay
+  : public detail::OwnedHandle<NyblerDebugOverlay, nybler_debug_overlay_release> {
+  public:
+   using OwnedHandle::OwnedHandle;
+
+   void set_frame_info(const NyFrameInfo &frame) {
+     nybler_debug_overlay_set_frame_info(handle_, &frame);
+   }
+
+   void set_arena_stats(const NyVertexArenaStats &stats) {
+     nybler_debug_overlay_set_arena_stats(handle_, &stats);
+   }
+
+   void set_text_stats(const NyTextRendererStats &stats) {
+     nybler_debug_overlay_set_text_stats(handle_, &stats);
+   }
+
+   void set_shader_version(const char *label, std::uint32_t version) {
+     nybler_debug_overlay_set_shader_version(handle_, label, version);
+   }
+
+   NyblerResult add_line(const char *text, std::size_t text_length) {
+     return nybler_debug_overlay_add_line(handle_, text, text_length);
+   }
+
+   NyblerResult add_line(const std::string &text) {
+     return add_line(text.data(), text.size());
+   }
+
+   void clear_lines() noexcept { nybler_debug_overlay_clear_lines(handle_); }
+
+   NyblerResult build(NyPicture &list) const {
+     return nybler_debug_overlay_build(handle_, list.native_handle());
+   }
+
+   NyblerResult record(
+     NyCanvas &canvas,
+     CommandEncoder &encoder,
+     const NyViewport &viewport,
+     const NyblerRenderPassDescriptor &render_pass
+   ) {
+     return nybler_debug_overlay_record(
+       handle_, canvas.native_handle(), encoder.native_handle(),
+       &viewport, &render_pass);
+   }
+};
+
+class NyFrameCapture
+  : public detail::OwnedHandle<NyblerFrameCapture, nybler_frame_capture_release> {
+  public:
+   using OwnedHandle::OwnedHandle;
+
+   NyblerResult begin(
+     const NyFrameInfo &frame,
+     const NyViewport &viewport,
+     const NyRect *dirty_rects,
+     std::size_t dirty_rect_count
+   ) {
+     return nybler_frame_capture_begin(
+       handle_, &frame, &viewport, dirty_rects, dirty_rect_count);
+   }
+
+   NyblerResult begin(
+     const NyFrameInfo &frame,
+     const NyViewport &viewport,
+     const std::vector<NyRect> &dirty_rects
+   ) {
+     return begin(
+       frame, viewport,
+       dirty_rects.empty() ? nullptr : dirty_rects.data(), dirty_rects.size());
+   }
+
+   NyblerResult append_display_list(const NyPicture &list) {
+     return nybler_frame_capture_append_display_list(
+       handle_, list.native_handle());
+   }
+
+   NyblerResult end() { return nybler_frame_capture_end(handle_); }
+
+   NyblerResult get_data(const std::uint8_t **out_data, std::size_t *out_size) {
+     return nybler_frame_capture_get_data(handle_, out_data, out_size);
+   }
+
+   NyblerResult write_file(const char *path) {
+     return nybler_frame_capture_write_file(handle_, path);
+   }
+};
+
+class NyFrameReplay
+  : public detail::OwnedHandle<NyblerFrameReplay, nybler_frame_replay_release> {
+  public:
+   using OwnedHandle::OwnedHandle;
+
+   [[nodiscard]] std::size_t frame_count() const noexcept {
+     return nybler_frame_replay_get_frame_count(handle_);
+   }
+
+   NyblerResult frame_info(std::size_t index, NyFrameInfo &out_frame) const {
+     return nybler_frame_replay_get_frame_info(handle_, index, &out_frame);
+   }
+
+   NyblerResult viewport(std::size_t index, NyViewport &out_viewport) const {
+     return nybler_frame_replay_get_viewport(handle_, index, &out_viewport);
+   }
+
+   NyblerResult display_list(std::size_t index, NyblerDisplayList **out_list) const {
+     return nybler_frame_replay_get_display_list(handle_, index, out_list);
+   }
+
+   [[nodiscard]] std::size_t dirty_rect_count(std::size_t index) const noexcept {
+     return nybler_frame_replay_get_dirty_rect_count(handle_, index);
+   }
+
+   [[nodiscard]] const NyRect *dirty_rect(
+     std::size_t index,
+     std::size_t rect_index
+   ) const noexcept {
+     return nybler_frame_replay_get_dirty_rect(handle_, index, rect_index);
+   }
+
+   NyblerResult record_frame(
+     std::size_t index,
+     NyCanvas &canvas,
+     CommandEncoder &encoder,
+     const NyblerRenderPassDescriptor &render_pass
+   ) const {
+     return nybler_frame_replay_record_frame(
+       handle_, index, canvas.native_handle(), encoder.native_handle(),
+       &render_pass);
+   }
+};
+
 inline NyblerResult create_buffer(
   NyblerDevice *device,
   const NyblerBufferDescriptor &descriptor,
@@ -1258,6 +1443,78 @@ inline NyblerResult create_query_set(
   const NyblerResult result =
     nybler_device_create_query_set(device, &descriptor, &raw);
   if (result == NYBLER_OK) *out_query_set = QuerySet(raw);
+  return result;
+}
+
+inline NyblerResult create_shader_module(
+  NyblerDevice *device,
+  ShaderFormat format,
+  const void *code,
+  std::size_t code_size,
+  const char *label,
+  ShaderModule *out_module
+) {
+  if (!out_module) return NYBLER_ERROR_INVALID_ARGUMENT;
+  NyblerShaderModule *raw = nullptr;
+  const NyblerResult result = nybler_shader_module_create(
+    device, static_cast<NyblerShaderFormat>(format),
+    code, code_size, label, &raw);
+  if (result == NYBLER_OK) *out_module = ShaderModule(raw);
+  return result;
+}
+
+inline NyblerResult create_debug_overlay(
+  NyblerDevice *device,
+  const NyDebugOverlayDescriptor &descriptor,
+  NyDebugOverlay *out_overlay
+) {
+  if (!out_overlay) return NYBLER_ERROR_INVALID_ARGUMENT;
+  NyblerDebugOverlay *raw = nullptr;
+  const NyblerResult result =
+    nybler_debug_overlay_create(device, &descriptor, &raw);
+  if (result == NYBLER_OK) *out_overlay = NyDebugOverlay(raw);
+  return result;
+}
+
+inline NyblerResult create_frame_capture(
+  NyblerDevice *device,
+  const NyFrameCaptureDescriptor &descriptor,
+  NyFrameCapture *out_capture
+) {
+  if (!out_capture) return NYBLER_ERROR_INVALID_ARGUMENT;
+  NyblerFrameCapture *raw = nullptr;
+  const NyblerResult result =
+    nybler_frame_capture_create(device, &descriptor, &raw);
+  if (result == NYBLER_OK) *out_capture = NyFrameCapture(raw);
+  return result;
+}
+
+inline NyblerResult create_frame_replay(
+  NyblerDevice *device,
+  const NyFrameReplayDescriptor &descriptor,
+  const void *data,
+  std::size_t data_size,
+  NyFrameReplay *out_replay
+) {
+  if (!out_replay) return NYBLER_ERROR_INVALID_ARGUMENT;
+  NyblerFrameReplay *raw = nullptr;
+  const NyblerResult result = nybler_frame_replay_create(
+    device, &descriptor, data, data_size, &raw);
+  if (result == NYBLER_OK) *out_replay = NyFrameReplay(raw);
+  return result;
+}
+
+inline NyblerResult create_frame_replay_from_file(
+  NyblerDevice *device,
+  const NyFrameReplayDescriptor &descriptor,
+  const char *path,
+  NyFrameReplay *out_replay
+) {
+  if (!out_replay) return NYBLER_ERROR_INVALID_ARGUMENT;
+  NyblerFrameReplay *raw = nullptr;
+  const NyblerResult result =
+    nybler_frame_replay_create_from_file(device, &descriptor, path, &raw);
+  if (result == NYBLER_OK) *out_replay = NyFrameReplay(raw);
   return result;
 }
 

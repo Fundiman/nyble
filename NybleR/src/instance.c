@@ -141,6 +141,8 @@ void nybler_device_release(NyblerDevice *device) {
   if (!device) return;
   nybler_surface_release(device->surface);
   nybler_backend_destroy_device(device);
+  free(device->render_pipelines);
+  free(device->compute_pipelines);
   free(device->queue);
   free(device);
 }
@@ -216,6 +218,7 @@ NyblerResult nybler_shader_module_create(
   module->code = compiled;
   module->code_size = compiled_size;
   module->label = label_copy;
+  module->generation = 1;
   if (format == NYBLER_SHADER_FORMAT_WGSL) {
     module->source = (uint8_t *)malloc(code_size ? code_size : 1);
     if (!module->source) {
