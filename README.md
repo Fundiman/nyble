@@ -64,7 +64,9 @@ No MSVC, BoringSSL, WSL, or [Rust](# "An extremely bloated (at compile-time), ov
   <summary><b>1. How do I build this project?</b></summary>
   <br>
 
-  Each component SHOULD have a Makefile — run `make` to build it. 
+  Each component has a Makefile — there is no root `make`. See
+  [`BUILD.md`](BUILD.md) for current NybleJS and NybleR commands, or run
+  `make -C NybleJS` / `make -C NybleR help`.
 </details>
 
 <details>
