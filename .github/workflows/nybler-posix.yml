@@ -214,6 +214,107 @@ jobs:
             (void)pipeline;
           }
 
+          NyblerResult nybler_backend_get_timestamp_period(
+            const NyblerDevice *device, double *out_period
+          ) {
+            (void)device;
+            if (out_period) *out_period = 0.0;
+            return NYBLER_ERROR_UNSUPPORTED;
+          }
+
+          NyblerResult nybler_backend_create_query_set(
+            NyblerDevice *device, NyblerQuerySet *query_set
+          ) {
+            (void)device;
+            (void)query_set;
+            return NYBLER_ERROR_UNSUPPORTED;
+          }
+
+          void nybler_backend_destroy_query_set(NyblerQuerySet *query_set) {
+            (void)query_set;
+          }
+
+          NyblerResult nybler_backend_create_texture_view(
+            NyblerDevice *device, NyblerTextureView *view
+          ) {
+            (void)device;
+            (void)view;
+            return NYBLER_ERROR_UNSUPPORTED;
+          }
+
+          void nybler_backend_destroy_texture_view(NyblerTextureView *view) {
+            (void)view;
+          }
+
+          NyblerResult nybler_backend_generate_mipmaps(NyblerTexture *texture) {
+            (void)texture;
+            return NYBLER_ERROR_UNSUPPORTED;
+          }
+
+          uint32_t nybler_backend_get_capabilities(
+            const NyblerDevice *device
+          ) {
+            (void)device;
+            return 0;
+          }
+
+          int nybler_backend_supports_render_pass_ex(
+            const NyblerDevice *device
+          ) {
+            (void)device;
+            return 0;
+          }
+
+          NyblerResult nybler_backend_create_pooled_bind_group(
+            NyblerDevice *device,
+            NyblerBindGroup *group,
+            NyblerDescriptorPool *pool
+          ) {
+            (void)device;
+            (void)group;
+            (void)pool;
+            return NYBLER_ERROR_UNSUPPORTED;
+          }
+
+          NyblerResult nybler_backend_create_pipeline_cache(
+            NyblerDevice *device, NyblerPipelineCache *cache
+          ) {
+            (void)device;
+            (void)cache;
+            return NYBLER_ERROR_UNSUPPORTED;
+          }
+
+          NyblerResult nybler_backend_get_pipeline_cache_data(
+            const NyblerPipelineCache *cache,
+            uint8_t **out_data,
+            size_t *out_size
+          ) {
+            (void)cache;
+            if (out_data) *out_data = NULL;
+            if (out_size) *out_size = 0;
+            return NYBLER_ERROR_UNSUPPORTED;
+          }
+
+          void nybler_backend_destroy_pipeline_cache(
+            NyblerPipelineCache *cache
+          ) {
+            (void)cache;
+          }
+
+          NyblerResult nybler_backend_create_descriptor_pool(
+            NyblerDevice *device, NyblerDescriptorPool *pool
+          ) {
+            (void)device;
+            (void)pool;
+            return NYBLER_ERROR_UNSUPPORTED;
+          }
+
+          void nybler_backend_destroy_descriptor_pool(
+            NyblerDescriptorPool *pool
+          ) {
+            (void)pool;
+          }
+
           NyblerResult nybler_backend_execute(
             NyblerDevice *device,
             size_t command_count,

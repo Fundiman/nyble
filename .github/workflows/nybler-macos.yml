@@ -304,6 +304,46 @@ jobs:
           NYBLER_STUB_RESULT(nybler_vulkan_surface_present, (NyblerSurface *))
           NYBLER_STUB_RESULT(nybler_vulkan_surface_resize,
             (NyblerSurface *, uint32_t, uint32_t))
+          extern "C" uint32_t nybler_vulkan_surface_supported_present_modes(
+            const NyblerSurface *
+          ) {
+            return 0;
+          }
+          extern "C" NyblerPresentMode nybler_vulkan_surface_get_present_mode(
+            const NyblerSurface *
+          ) {
+            return NYBLER_PRESENT_MODE_FIFO;
+          }
+          NYBLER_STUB_RESULT(nybler_vulkan_surface_set_present_mode,
+            (NyblerSurface *, NyblerPresentMode))
+
+          NYBLER_STUB_RESULT(nybler_vulkan_create_texture_view,
+            (NyblerDevice *, NyblerTextureView *))
+          NYBLER_STUB_VOID(nybler_vulkan_destroy_texture_view,
+            (NyblerTextureView *))
+          NYBLER_STUB_RESULT(nybler_vulkan_generate_mipmaps, (NyblerTexture *))
+          NYBLER_STUB_RESULT(nybler_vulkan_create_query_set,
+            (NyblerDevice *, NyblerQuerySet *))
+          NYBLER_STUB_VOID(nybler_vulkan_destroy_query_set, (NyblerQuerySet *))
+          extern "C" int nybler_vulkan_supports_timestamp_queries(
+            const NyblerDevice *
+          ) {
+            return 0;
+          }
+          NYBLER_STUB_RESULT(nybler_vulkan_get_timestamp_period,
+            (const NyblerDevice *, double *))
+          NYBLER_STUB_RESULT(nybler_vulkan_create_pooled_bind_group,
+            (NyblerDevice *, NyblerBindGroup *, NyblerDescriptorPool *))
+          NYBLER_STUB_RESULT(nybler_vulkan_create_pipeline_cache,
+            (NyblerDevice *, NyblerPipelineCache *))
+          NYBLER_STUB_RESULT(nybler_vulkan_get_pipeline_cache_data,
+            (const NyblerPipelineCache *, uint8_t **, size_t *))
+          NYBLER_STUB_VOID(nybler_vulkan_destroy_pipeline_cache,
+            (NyblerPipelineCache *))
+          NYBLER_STUB_RESULT(nybler_vulkan_create_descriptor_pool,
+            (NyblerDevice *, NyblerDescriptorPool *))
+          NYBLER_STUB_VOID(nybler_vulkan_destroy_descriptor_pool,
+            (NyblerDescriptorPool *))
 
           NYBLER_STUB_RESULT(nybler_mesa_init, (NyblerMesaContext **))
           NYBLER_STUB_RESULT(nybler_mesa_init_windowed,
