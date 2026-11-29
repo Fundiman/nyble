@@ -370,6 +370,44 @@ jobs:
             return NYBLER_ERROR_BACKEND_UNAVAILABLE;
           }
 
+          NyblerResult nybler_device_create_surface_ex(
+            NyblerDevice *device,
+            const NyblerSurfaceDescriptorEx *descriptor,
+            NyblerSurface **out_surface
+          ) {
+            (void)device;
+            if (out_surface) *out_surface = NULL;
+            if (!descriptor || descriptor->version != 1 || descriptor->flags ||
+                !descriptor->present_mode ||
+                (descriptor->present_mode &
+                  (descriptor->present_mode - 1))) {
+              return NYBLER_ERROR_INVALID_ARGUMENT;
+            }
+            return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+          }
+
+          NyblerResult nybler_surface_set_present_mode(
+            NyblerSurface *surface, NyblerPresentMode mode
+          ) {
+            (void)surface;
+            (void)mode;
+            return NYBLER_ERROR_UNSUPPORTED;
+          }
+
+          NyblerPresentMode nybler_surface_get_present_mode(
+            const NyblerSurface *surface
+          ) {
+            (void)surface;
+            return NYBLER_PRESENT_MODE_FIFO;
+          }
+
+          uint32_t nybler_surface_get_supported_present_modes(
+            const NyblerSurface *surface
+          ) {
+            (void)surface;
+            return 0;
+          }
+
           NyblerBackend nybler_surface_backend(const NyblerSurface *surface) {
             (void)surface;
             return NYBLER_BACKEND_NULL;
@@ -603,6 +641,34 @@ jobs:
             if (!out_renderer) return NYBLER_ERROR_INVALID_ARGUMENT;
             *out_renderer = (NyblerTextRenderer *)&renderer;
             return NYBLER_OK;
+          }
+
+          NyblerResult nybler_text_renderer_ensure_codepoints(
+            NyblerTextRenderer *renderer,
+            const uint32_t *codepoints,
+            size_t codepoint_count
+          ) {
+            (void)renderer;
+            (void)codepoints;
+            (void)codepoint_count;
+            return NYBLER_OK;
+          }
+
+          NyblerResult nybler_text_renderer_ensure_glyphs(
+            NyblerTextRenderer *renderer, const char *utf8, size_t length
+          ) {
+            (void)renderer;
+            (void)utf8;
+            (void)length;
+            return NYBLER_OK;
+          }
+
+          void nybler_text_renderer_get_stats(
+            const NyblerTextRenderer *renderer,
+            NyblerTextRendererStats *out_stats
+          ) {
+            (void)renderer;
+            if (out_stats) memset(out_stats, 0, sizeof(*out_stats));
           }
 
           void nybler_text_renderer_release(NyblerTextRenderer *renderer) {
