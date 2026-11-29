@@ -84,7 +84,7 @@ Targets:
 - `layout-smoke` — inline style, block boxes, text runs, and display-list smoke test
 - `shader-smoke` — instance/adapter/device lifecycle and full WGSL → SPIR-V/GLSL compile smoke test
 - `bind-group-smoke` — uniform-buffer, deterministic sampler, and sampled-texture binding with pixel readback across two submissions
-- `resources-smoke` — buffers, textures, samplers, bind groups, pipelines, render passes, command buffers, and queue submission smoke test
+- `resources-smoke` — buffers, textures, views, mipmaps, samplers, bind groups, caches, pools, EX pipelines/passes, command buffers, and queue submission smoke test
 - `compute-smoke` — buffer-to-buffer copies, compute pass encoding, compute layout validation, and software capability rejection smoke test
 - `vertex-arena-smoke` — retained vertex staging: reuse, geometric growth, capacity limits, deterministic stats, and descriptor validation
 - `mesa-smoke` — local Mesa clear, triangle draw, texture-to-buffer copy, and pixel readback smoke test
@@ -92,7 +92,7 @@ Targets:
 - `frame-loop-smoke` — additive surface loop, frame pacing metadata, callback stop, and close-request smoke test
 - `paint-smoke` — DOM → layout → display list → colored quads → GPU readback smoke test
 - `text-smoke` — DOM → layout → display list → Trex glyph atlas → GPU readback smoke test
-- `cpp-api-smoke` — header-only C++ wrapper smoke: buffer write/read, render pass, texture copy, queue submit, readback, programmatic NyPicture rect/text drawing, NyCanvas/NyFont playback, and retained vertex arena attachment
+- `cpp-api-smoke` — header-only C++ wrapper smoke: buffer write/read, render pass, texture copy, queue submit, readback, programmatic NyPicture rect/text drawing, NyCanvas/NyFont playback, retained vertex arena attachment, and advanced GPU resource wrappers
 - `offscreen-clear-example` — buildable C quick start: headless clear, texture copy, and pixel readback
 - `paint-rect-example` — buildable C++17 quick start: `NyPicture`, `NyCanvas`, and retained vertex arena
 - `examples` — build and run both quick-start examples
@@ -214,6 +214,24 @@ and reads `@workgroup_size` from the original WGSL. Mesa GL and the CPU software
 fallback have no compute stage, so they return `NYBLER_ERROR_UNSUPPORTED` as a
 normal WebGPU capability rejection rather than pretending to execute shaders.
 
+Advanced GPU resources are additive and capability-gated.
+`nybler_device_get_capabilities()` reports texture views, mipmap generation,
+MSAA, depth/stencil, texture arrays, comparison samplers, pipeline caches, and
+descriptor pooling. Texture views borrow their texture and let EX bind groups and
+EX render passes select a mip level, array layer, resolve target, or depth plane.
+`nybler_device_create_texture_ex()` uploads packed mip levels, and
+`nybler_command_encoder_generate_mipmaps()` records GPU mipmap generation.
+`nybler_device_create_render_pipeline_ex()` adds sample count, depth/stencil
+state, and an optional pipeline cache; cache data is opaque and backend-specific.
+`nybler_descriptor_pool_create_bind_group()` allocates groups from a bounded
+pool, and groups must be released before their pool. EX render passes use view
+attachments; multisample color attachments require a single-sample resolve view,
+and depth/stencil attachments must match the color sample count. Vulkan and
+MesaVulkan advertise the advanced render-pass, cache, and pooling capabilities;
+Metal currently advertises views, mipmaps, arrays, and comparison samplers but
+rejects the advanced pass/cache/pool APIs honestly. Mesa GL and the CPU fallback
+reject unsupported combinations with `NYBLER_ERROR_UNSUPPORTED`.
+
 Programmatic display lists use `nybler_display_list_create()`,
 `nybler_display_list_append_rect()`, and `nybler_display_list_append_text()`.
 Text is copied into the list, and `nybler_display_list_release()` frees it.
@@ -226,8 +244,9 @@ and `nybler_version_number()` report the linked library version.
 names for logs and errors, including `"unknown"` for out-of-range values.
 
 The header-only `nybler.hpp` uses WebGPU names for GPU objects (`Buffer`,
-`Texture`, `ComputePipeline`, `Surface`, `CommandEncoder`, `RenderPassEncoder`,
-`ComputePassEncoder`, `CommandBuffer`, `Queue`) and NybleR's own Ny-prefixed
+`Texture`, `TextureView`, `BindGroup`, `PipelineCache`, `DescriptorPool`,
+`RenderPipeline`, `ComputePipeline`, `Surface`, `CommandEncoder`,
+`RenderPassEncoder`, `ComputePassEncoder`, `CommandBuffer`, `Queue`) and NybleR's own Ny-prefixed
 names for painting (`NyCanvas`, `NyPicture`, `NyFont`, `NyVertexArena`, `NyPaint`), with `NyColor`,
 `NyRect`, `NyViewport`, `NyExtent3D`, `NyOrigin3D`, and `NyPictureItem` value
 aliases. These are NybleR names, not verbatim Skia names. Owned types expose

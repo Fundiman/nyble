@@ -30,6 +30,14 @@ using NyTextureViewDescriptor = NyblerTextureViewDescriptor;
 using NyTextureDescriptorEx = NyblerTextureDescriptorEx;
 using NyBindGroupEntryEx = NyblerBindGroupEntryEx;
 using NyBindGroupDescriptorEx = NyblerBindGroupDescriptorEx;
+using NyStencilFaceState = NyblerStencilFaceState;
+using NyDepthStencilState = NyblerDepthStencilState;
+using NyRenderPassColorAttachmentEx = NyblerRenderPassColorAttachmentEx;
+using NyRenderPassDepthStencilAttachment = NyblerRenderPassDepthStencilAttachment;
+using NyRenderPassDescriptorEx = NyblerRenderPassDescriptorEx;
+using NyRenderPipelineDescriptorEx = NyblerRenderPipelineDescriptorEx;
+using NyPipelineCacheDescriptor = NyblerPipelineCacheDescriptor;
+using NyDescriptorPoolDescriptor = NyblerDescriptorPoolDescriptor;
 
 /* A minimal paint description. It carries the color slot without adding a new
  * rendering path: callers pass it where a NyblerColor is expected. */
@@ -474,6 +482,52 @@ class BindGroup : public detail::OwnedHandle<NyblerBindGroup, nybler_bind_group_
   using OwnedHandle::OwnedHandle;
 };
 
+class PipelineCache
+  : public detail::OwnedHandle<NyblerPipelineCache, nybler_pipeline_cache_release> {
+  public:
+   using OwnedHandle::OwnedHandle;
+
+   NyblerResult get_data(std::vector<std::uint8_t> &out_data) const {
+     std::uint8_t *raw = nullptr;
+     std::size_t size = 0;
+     const NyblerResult result = nybler_pipeline_cache_get_data(handle_, &raw, &size);
+     if (result != NYBLER_OK) return result;
+     if (raw && size) out_data.assign(raw, raw + size);
+     else out_data.clear();
+     nybler_pipeline_cache_data_release(raw);
+     return NYBLER_OK;
+   }
+
+   [[nodiscard]] std::vector<std::uint8_t> data() const {
+     std::vector<std::uint8_t> result;
+     (void)get_data(result);
+     return result;
+   }
+};
+
+class DescriptorPool
+  : public detail::OwnedHandle<NyblerDescriptorPool, nybler_descriptor_pool_release> {
+  public:
+   using OwnedHandle::OwnedHandle;
+
+   NyblerResult create_bind_group(
+     const NyblerBindGroupDescriptorEx &descriptor,
+     BindGroup &out_group
+   ) {
+     NyblerBindGroup *raw = nullptr;
+     const NyblerResult result =
+       nybler_descriptor_pool_create_bind_group(handle_, &descriptor, &raw);
+     if (result == NYBLER_OK) out_group.reset(raw);
+     return result;
+   }
+};
+
+class RenderPipeline
+  : public detail::OwnedHandle<NyblerRenderPipeline, nybler_render_pipeline_release> {
+  public:
+   using OwnedHandle::OwnedHandle;
+};
+
 class Device : public detail::BorrowedHandle<NyblerDevice> {
  public:
   using BorrowedHandle::BorrowedHandle;
@@ -517,6 +571,39 @@ class Device : public detail::BorrowedHandle<NyblerDevice> {
     const NyblerResult result =
       nybler_device_create_bind_group_ex(handle_, &descriptor, &raw);
     if (result == NYBLER_OK) out_group.reset(raw);
+    return result;
+  }
+
+  NyblerResult create_pipeline_cache(
+    const NyblerPipelineCacheDescriptor &descriptor,
+    PipelineCache &out_cache
+  ) {
+    NyblerPipelineCache *raw = nullptr;
+    const NyblerResult result =
+      nybler_device_create_pipeline_cache(handle_, &descriptor, &raw);
+    if (result == NYBLER_OK) out_cache.reset(raw);
+    return result;
+  }
+
+  NyblerResult create_descriptor_pool(
+    const NyblerDescriptorPoolDescriptor &descriptor,
+    DescriptorPool &out_pool
+  ) {
+    NyblerDescriptorPool *raw = nullptr;
+    const NyblerResult result =
+      nybler_device_create_descriptor_pool(handle_, &descriptor, &raw);
+    if (result == NYBLER_OK) out_pool.reset(raw);
+    return result;
+  }
+
+  NyblerResult create_render_pipeline_ex(
+    const NyblerRenderPipelineDescriptorEx &descriptor,
+    RenderPipeline &out_pipeline
+  ) {
+    NyblerRenderPipeline *raw = nullptr;
+    const NyblerResult result =
+      nybler_device_create_render_pipeline_ex(handle_, &descriptor, &raw);
+    if (result == NYBLER_OK) out_pipeline.reset(raw);
     return result;
   }
 };
@@ -615,8 +702,16 @@ class RenderPassEncoder : public detail::BorrowedHandle<NyblerRenderPassEncoder>
     nybler_render_pass_set_pipeline(handle_, pipeline);
   }
 
+  void set_pipeline(const RenderPipeline &pipeline) {
+    set_pipeline(pipeline.native_handle());
+  }
+
   void set_bind_group(std::uint32_t index, NyblerBindGroup *group) {
     nybler_render_pass_set_bind_group(handle_, index, group);
+  }
+
+  void set_bind_group(std::uint32_t index, const BindGroup &group) {
+    set_bind_group(index, group.native_handle());
   }
 
   void set_vertex_buffer(std::uint32_t slot, const Buffer &buffer, std::uint64_t offset = 0) {
@@ -695,6 +790,17 @@ class CommandEncoder
     NyblerRenderPassEncoder *raw = nullptr;
     const NyblerResult result =
       nybler_command_encoder_begin_render_pass(handle_, &descriptor, &raw);
+    if (result == NYBLER_OK) out_pass.reset(raw);
+    return result;
+  }
+
+  NyblerResult begin_render_pass_ex(
+    const NyblerRenderPassDescriptorEx &descriptor,
+    RenderPassEncoder &out_pass
+  ) {
+    NyblerRenderPassEncoder *raw = nullptr;
+    const NyblerResult result =
+      nybler_command_encoder_begin_render_pass_ex(handle_, &descriptor, &raw);
     if (result == NYBLER_OK) out_pass.reset(raw);
     return result;
   }

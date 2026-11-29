@@ -24,6 +24,10 @@ void nybler_internal_free_commands(NyblerCommand *commands, size_t count) {
     if (commands[i].kind == NYBLER_COMMAND_BEGIN_RENDER_PASS) {
       free(commands[i].data.render_pass.attachments);
       free(commands[i].data.render_pass.label);
+    } else if (commands[i].kind == NYBLER_COMMAND_BEGIN_RENDER_PASS_EX) {
+      free(commands[i].data.render_pass_ex.attachments);
+      free(commands[i].data.render_pass_ex.depth_stencil);
+      free(commands[i].data.render_pass_ex.label);
     } else if (commands[i].kind == NYBLER_COMMAND_BEGIN_COMPUTE_PASS) {
       free(commands[i].data.compute_pass.label);
     }
@@ -94,6 +98,109 @@ static uint32_t nybler_mip_level_limit(uint32_t width, uint32_t height) {
   return levels;
 }
 
+static int nybler_stencil_format_has_stencil(NyblerTextureFormat format) {
+  return format == NYBLER_TEXTURE_FORMAT_DEPTH24_PLUS;
+}
+
+static int nybler_validate_stencil_face(const NyblerStencilFaceState *face) {
+  return face->compare >= NYBLER_COMPARE_FUNCTION_NONE &&
+         face->compare <= NYBLER_COMPARE_FUNCTION_ALWAYS &&
+         face->fail_op >= NYBLER_STENCIL_OP_KEEP &&
+         face->fail_op <= NYBLER_STENCIL_OP_DECREMENT_WRAP &&
+         face->depth_fail_op >= NYBLER_STENCIL_OP_KEEP &&
+         face->depth_fail_op <= NYBLER_STENCIL_OP_DECREMENT_WRAP &&
+         face->pass_op >= NYBLER_STENCIL_OP_KEEP &&
+         face->pass_op <= NYBLER_STENCIL_OP_DECREMENT_WRAP;
+}
+
+static int nybler_validate_depth_stencil_state(
+  const NyblerDepthStencilState *state
+) {
+  if (!state || !nybler_texture_is_depth(state->format)) return 0;
+  if (state->depth_compare < NYBLER_COMPARE_FUNCTION_NONE ||
+      state->depth_compare > NYBLER_COMPARE_FUNCTION_ALWAYS) {
+    return 0;
+  }
+  if (state->stencil_enabled) {
+    if (!nybler_stencil_format_has_stencil(state->format)) return 0;
+    if (!nybler_validate_stencil_face(&state->front) ||
+        !nybler_validate_stencil_face(&state->back)) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+/* Advanced attachment views borrow a renderable texture. Mip/array selection
+ * itself requires texture views; layer counts beyond one also require the
+ * texture-array capability bit. */
+static NyblerResult nybler_validate_attachment_view(
+  const NyblerDevice *device,
+  const NyblerTextureView *view
+) {
+  const NyblerTextureDescriptor *texture_descriptor;
+
+  if (!view || !view->texture || !view->backend) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  texture_descriptor = &view->texture->descriptor;
+  if (!(texture_descriptor->usage & NYBLER_TEXTURE_USAGE_RENDER_ATTACHMENT)) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (!nybler_device_supports_capability(device, NYBLER_CAPABILITY_TEXTURE_VIEWS)) {
+    return NYBLER_ERROR_UNSUPPORTED;
+  }
+  if (view->descriptor.base_mip_level > 0 &&
+      !nybler_device_supports_capability(device, NYBLER_CAPABILITY_TEXTURE_VIEWS)) {
+    return NYBLER_ERROR_UNSUPPORTED;
+  }
+  if ((view->descriptor.base_array_layer > 0 ||
+       view->descriptor.array_layer_count > 1 ||
+       texture_descriptor->size.depth_or_array_layers > 1) &&
+      !nybler_device_supports_capability(device, NYBLER_CAPABILITY_TEXTURE_ARRAYS)) {
+    return NYBLER_ERROR_UNSUPPORTED;
+  }
+  return NYBLER_OK;
+}
+
+static NyblerResult nybler_validate_render_pipeline_base(
+  const NyblerRenderPipelineDescriptor *descriptor
+) {
+  size_t i;
+
+  if (!descriptor->vertex_module || !descriptor->fragment_module ||
+      !descriptor->vertex_entry_point || !descriptor->fragment_entry_point ||
+      !descriptor->targets || descriptor->target_count == 0 ||
+      !nybler_in_range(descriptor->topology,
+                       NYBLER_PRIMITIVE_TOPOLOGY_POINT_LIST,
+                       NYBLER_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP)) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (descriptor->vertex_module->format != NYBLER_SHADER_FORMAT_SPIRV ||
+      descriptor->fragment_module->format != NYBLER_SHADER_FORMAT_SPIRV) {
+    return NYBLER_ERROR_UNSUPPORTED;
+  }
+  for (i = 0; i < descriptor->target_count; ++i) {
+    if (descriptor->targets[i].format == NYBLER_TEXTURE_FORMAT_UNDEFINED) {
+      return NYBLER_ERROR_INVALID_ARGUMENT;
+    }
+  }
+  if (descriptor->vertex_attribute_count) {
+    if (!descriptor->vertex_attributes || descriptor->vertex_stride == 0) {
+      return NYBLER_ERROR_INVALID_ARGUMENT;
+    }
+    for (i = 0; i < descriptor->vertex_attribute_count; ++i) {
+      const NyblerVertexAttribute *attribute = &descriptor->vertex_attributes[i];
+      uint32_t size = nybler_vertex_format_size(attribute->format);
+      if (!size || attribute->offset > descriptor->vertex_stride ||
+          size > descriptor->vertex_stride - attribute->offset) {
+        return NYBLER_ERROR_INVALID_ARGUMENT;
+      }
+    }
+  }
+  return NYBLER_OK;
+}
+
 static int nybler_validate_texture_descriptor(
   const NyblerTextureDescriptor *descriptor
 ) {
@@ -116,10 +223,6 @@ static int nybler_validate_texture_descriptor(
   }
   if (descriptor->sample_count != 1 && descriptor->sample_count != 4) return 0;
   if (descriptor->sample_count == 4 && descriptor->mip_level_count != 1) return 0;
-  if (nybler_texture_is_depth(descriptor->format) &&
-      descriptor->sample_count != 1) {
-    return 0;
-  }
   if (descriptor->mip_level_count >
       nybler_mip_level_limit(descriptor->size.width, descriptor->size.height)) {
     return 0;
@@ -557,6 +660,7 @@ static NyblerResult nybler_device_create_bind_group_common(
   const NyblerBindGroupInputEntry *entries,
   size_t entry_count,
   const char *label,
+  NyblerDescriptorPool *pool,
   NyblerBindGroup **out_group
 ) {
   NyblerBindGroup *group;
@@ -640,7 +744,10 @@ static NyblerResult nybler_device_create_bind_group_common(
   group->device = device;
   group->layout = layout;
   group->entry_count = entry_count;
-  result = nybler_backend_create_bind_group(device, group);
+  group->pool = pool;
+  result = pool
+    ? nybler_backend_create_pooled_bind_group(device, group, pool)
+    : nybler_backend_create_bind_group(device, group);
   if (result != NYBLER_OK) {
     free(group->label);
     free(group->entries);
@@ -683,6 +790,7 @@ NyblerResult nybler_device_create_bind_group(
     entries,
     descriptor->entry_count,
     descriptor->label,
+    NULL,
     out_group
   );
   free(entries);
@@ -724,6 +832,7 @@ NyblerResult nybler_device_create_bind_group_ex(
     entries,
     descriptor->entry_count,
     descriptor->label,
+    NULL,
     out_group
   );
   free(entries);
@@ -732,51 +841,199 @@ NyblerResult nybler_device_create_bind_group_ex(
 
 void nybler_bind_group_release(NyblerBindGroup *group) {
   if (!group) return;
+  if (group->pool && group->pool->bind_group_count > 0) {
+    --group->pool->bind_group_count;
+  }
   nybler_backend_destroy_bind_group(group);
   free(group->label);
   free(group->entries);
   free(group);
 }
 
-NyblerResult nybler_device_create_render_pipeline(
+NyblerResult nybler_device_create_pipeline_cache(
+  NyblerDevice *device,
+  const NyblerPipelineCacheDescriptor *descriptor,
+  NyblerPipelineCache **out_cache
+) {
+  NyblerPipelineCache *cache;
+  NyblerResult result;
+
+  if (!device || !descriptor || !out_cache) return NYBLER_ERROR_INVALID_ARGUMENT;
+  *out_cache = NULL;
+  if (descriptor->version != 1 || descriptor->flags != 0 ||
+      (descriptor->initial_data && descriptor->initial_data_size == 0) ||
+      (!descriptor->initial_data && descriptor->initial_data_size != 0)) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (!nybler_device_supports_capability(
+        device, NYBLER_CAPABILITY_PIPELINE_CACHE)) {
+    return NYBLER_ERROR_UNSUPPORTED;
+  }
+
+  cache = (NyblerPipelineCache *)calloc(1, sizeof(*cache));
+  if (!cache) return NYBLER_ERROR_OUT_OF_MEMORY;
+  if (descriptor->label) {
+    cache->label = nybler_internal_duplicate_string(descriptor->label);
+    if (!cache->label) {
+      free(cache);
+      return NYBLER_ERROR_OUT_OF_MEMORY;
+    }
+  }
+  cache->device = device;
+  cache->initial_data = descriptor->initial_data;
+  cache->initial_data_size = descriptor->initial_data_size;
+  result = nybler_backend_create_pipeline_cache(device, cache);
+  if (result != NYBLER_OK) {
+    nybler_pipeline_cache_release(cache);
+    return result;
+  }
+  *out_cache = cache;
+  return NYBLER_OK;
+}
+
+NyblerResult nybler_pipeline_cache_get_data(
+  const NyblerPipelineCache *cache,
+  uint8_t **out_data,
+  size_t *out_size
+) {
+  if (!out_data || !out_size) return NYBLER_ERROR_INVALID_ARGUMENT;
+  *out_data = NULL;
+  *out_size = 0;
+  if (!cache) return NYBLER_ERROR_INVALID_ARGUMENT;
+  return nybler_backend_get_pipeline_cache_data(cache, out_data, out_size);
+}
+
+void nybler_pipeline_cache_data_release(uint8_t *data) {
+  free(data);
+}
+
+void nybler_pipeline_cache_release(NyblerPipelineCache *cache) {
+  if (!cache) return;
+  nybler_backend_destroy_pipeline_cache(cache);
+  free(cache->label);
+  free(cache);
+}
+
+NyblerResult nybler_device_create_descriptor_pool(
+  NyblerDevice *device,
+  const NyblerDescriptorPoolDescriptor *descriptor,
+  NyblerDescriptorPool **out_pool
+) {
+  NyblerDescriptorPool *pool;
+  NyblerResult result;
+
+  if (!device || !descriptor || !out_pool) return NYBLER_ERROR_INVALID_ARGUMENT;
+  *out_pool = NULL;
+  if (descriptor->version != 1 || descriptor->flags != 0 ||
+      descriptor->max_bind_groups == 0) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (!nybler_device_supports_capability(
+        device, NYBLER_CAPABILITY_DESCRIPTOR_POOLING)) {
+    return NYBLER_ERROR_UNSUPPORTED;
+  }
+
+  pool = (NyblerDescriptorPool *)calloc(1, sizeof(*pool));
+  if (!pool) return NYBLER_ERROR_OUT_OF_MEMORY;
+  if (descriptor->label) {
+    pool->label = nybler_internal_duplicate_string(descriptor->label);
+    if (!pool->label) {
+      free(pool);
+      return NYBLER_ERROR_OUT_OF_MEMORY;
+    }
+  }
+  pool->device = device;
+  pool->max_bind_groups = descriptor->max_bind_groups;
+  result = nybler_backend_create_descriptor_pool(device, pool);
+  if (result != NYBLER_OK) {
+    nybler_descriptor_pool_release(pool);
+    return result;
+  }
+  *out_pool = pool;
+  return NYBLER_OK;
+}
+
+NyblerResult nybler_descriptor_pool_create_bind_group(
+  NyblerDescriptorPool *pool,
+  const NyblerBindGroupDescriptorEx *descriptor,
+  NyblerBindGroup **out_group
+) {
+  NyblerBindGroupInputEntry *entries;
+  NyblerResult result;
+  size_t i;
+
+  if (!pool || !descriptor || !out_group) return NYBLER_ERROR_INVALID_ARGUMENT;
+  *out_group = NULL;
+  if (pool->bind_group_count >= pool->max_bind_groups) return NYBLER_ERROR_OUT_OF_MEMORY;
+  if (descriptor->version != 1 || descriptor->flags != 0) {
+    return NYBLER_ERROR_UNSUPPORTED;
+  }
+  if (!descriptor->layout || !descriptor->entries ||
+      descriptor->entry_count != descriptor->layout->entry_count ||
+      descriptor->layout->device != pool->device) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+
+  entries = (NyblerBindGroupInputEntry *)calloc(
+    descriptor->entry_count, sizeof(*entries));
+  if (!entries) return NYBLER_ERROR_OUT_OF_MEMORY;
+  for (i = 0; i < descriptor->entry_count; ++i) {
+    entries[i].binding = descriptor->entries[i].binding;
+    entries[i].buffer = descriptor->entries[i].buffer;
+    entries[i].offset = descriptor->entries[i].offset;
+    entries[i].size = descriptor->entries[i].size;
+    entries[i].texture_view = descriptor->entries[i].texture_view;
+    entries[i].sampler = descriptor->entries[i].sampler;
+  }
+  result = nybler_device_create_bind_group_common(
+    pool->device, descriptor->layout, entries, descriptor->entry_count,
+    descriptor->label, pool, out_group);
+  free(entries);
+  if (result == NYBLER_OK) ++pool->bind_group_count;
+  return result;
+}
+
+void nybler_descriptor_pool_release(NyblerDescriptorPool *pool) {
+  if (!pool) return;
+  nybler_backend_destroy_descriptor_pool(pool);
+  free(pool->label);
+  free(pool);
+}
+
+static NyblerResult nybler_create_render_pipeline(
   NyblerDevice *device,
   const NyblerRenderPipelineDescriptor *descriptor,
+  uint32_t sample_count,
+  const NyblerDepthStencilState *depth_stencil,
+  const NyblerPipelineCache *cache,
   NyblerRenderPipeline **out_pipeline
 ) {
   NyblerRenderPipeline *pipeline;
   NyblerResult result;
-  size_t i;
 
-  if (!device || !descriptor || !out_pipeline) return NYBLER_ERROR_INVALID_ARGUMENT;
-  *out_pipeline = NULL;
-  if (!descriptor->vertex_module || !descriptor->fragment_module ||
-      !descriptor->vertex_entry_point || !descriptor->fragment_entry_point ||
-      !descriptor->targets || descriptor->target_count == 0 ||
-      !nybler_in_range(descriptor->topology,
-                       NYBLER_PRIMITIVE_TOPOLOGY_POINT_LIST,
-                       NYBLER_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP)) {
+  result = nybler_validate_render_pipeline_base(descriptor);
+  if (result != NYBLER_OK) return result;
+  if (sample_count != 1 && sample_count != 4) {
     return NYBLER_ERROR_INVALID_ARGUMENT;
   }
-  if (descriptor->vertex_module->format != NYBLER_SHADER_FORMAT_SPIRV ||
-      descriptor->fragment_module->format != NYBLER_SHADER_FORMAT_SPIRV) {
+  if (sample_count == 4 &&
+      !nybler_device_supports_capability(device, NYBLER_CAPABILITY_MSAA)) {
     return NYBLER_ERROR_UNSUPPORTED;
   }
-  for (i = 0; i < descriptor->target_count; ++i) {
-    if (descriptor->targets[i].format == NYBLER_TEXTURE_FORMAT_UNDEFINED) {
+  if (depth_stencil) {
+    if (!nybler_validate_depth_stencil_state(depth_stencil)) {
       return NYBLER_ERROR_INVALID_ARGUMENT;
+    }
+    if (!nybler_device_supports_capability(
+          device, NYBLER_CAPABILITY_DEPTH_STENCIL)) {
+      return NYBLER_ERROR_UNSUPPORTED;
     }
   }
-  if (descriptor->vertex_attribute_count) {
-    if (!descriptor->vertex_attributes || descriptor->vertex_stride == 0) {
-      return NYBLER_ERROR_INVALID_ARGUMENT;
-    }
-    for (i = 0; i < descriptor->vertex_attribute_count; ++i) {
-      const NyblerVertexAttribute *attribute = &descriptor->vertex_attributes[i];
-      uint32_t size = nybler_vertex_format_size(attribute->format);
-      if (!size || attribute->offset > descriptor->vertex_stride ||
-          size > descriptor->vertex_stride - attribute->offset) {
-        return NYBLER_ERROR_INVALID_ARGUMENT;
-      }
+  if (cache) {
+    if (cache->device != device) return NYBLER_ERROR_INVALID_ARGUMENT;
+    if (!nybler_device_supports_capability(
+          device, NYBLER_CAPABILITY_PIPELINE_CACHE)) {
+      return NYBLER_ERROR_UNSUPPORTED;
     }
   }
 
@@ -825,6 +1082,12 @@ NyblerResult nybler_device_create_render_pipeline(
   pipeline->target_count = descriptor->target_count;
   pipeline->topology = descriptor->topology;
   pipeline->layout = descriptor->layout;
+  pipeline->sample_count = sample_count ? sample_count : 1;
+  pipeline->cache = cache;
+  if (depth_stencil) {
+    pipeline->has_depth_stencil = 1;
+    pipeline->depth_stencil = *depth_stencil;
+  }
   result = nybler_backend_create_pipeline(device, pipeline);
   if (result != NYBLER_OK) {
     nybler_render_pipeline_release(pipeline);
@@ -832,6 +1095,32 @@ NyblerResult nybler_device_create_render_pipeline(
   }
   *out_pipeline = pipeline;
   return NYBLER_OK;
+}
+
+NyblerResult nybler_device_create_render_pipeline(
+  NyblerDevice *device,
+  const NyblerRenderPipelineDescriptor *descriptor,
+  NyblerRenderPipeline **out_pipeline
+) {
+  if (!device || !descriptor || !out_pipeline) return NYBLER_ERROR_INVALID_ARGUMENT;
+  *out_pipeline = NULL;
+  return nybler_create_render_pipeline(
+    device, descriptor, 1, NULL, NULL, out_pipeline);
+}
+
+NyblerResult nybler_device_create_render_pipeline_ex(
+  NyblerDevice *device,
+  const NyblerRenderPipelineDescriptorEx *descriptor,
+  NyblerRenderPipeline **out_pipeline
+) {
+  if (!device || !descriptor || !out_pipeline) return NYBLER_ERROR_INVALID_ARGUMENT;
+  *out_pipeline = NULL;
+  if (descriptor->version != 1 || descriptor->flags != 0 || !descriptor->base) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  return nybler_create_render_pipeline(
+    device, descriptor->base, descriptor->sample_count,
+    descriptor->depth_stencil, descriptor->cache, out_pipeline);
 }
 
 void nybler_render_pipeline_release(NyblerRenderPipeline *pipeline) {
@@ -1032,6 +1321,161 @@ NyblerResult nybler_command_encoder_begin_render_pass(
   encoder->active_pass->encoder = encoder;
   encoder->active_pass->ended = 0;
   *out_pass = encoder->active_pass;
+  return NYBLER_OK;
+}
+
+static void nybler_free_render_pass_ex_command(NyblerCommand *command) {
+  free(command->data.render_pass_ex.attachments);
+  free(command->data.render_pass_ex.depth_stencil);
+  free(command->data.render_pass_ex.label);
+  memset(command, 0, sizeof(*command));
+}
+
+NyblerResult nybler_command_encoder_begin_render_pass_ex(
+  NyblerCommandEncoder *encoder,
+  const NyblerRenderPassDescriptorEx *descriptor,
+  NyblerRenderPassEncoder **out_pass
+) {
+  NyblerCommand command;
+  NyblerRenderPassEncoder *pass;
+  uint32_t sample_count = 0;
+  size_t i;
+
+  if (!encoder || !descriptor || !out_pass) return NYBLER_ERROR_INVALID_ARGUMENT;
+  *out_pass = NULL;
+  if (nybler_encoder_has_active_pass(encoder)) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (descriptor->version != 1 || descriptor->flags != 0 ||
+      !descriptor->color_attachments ||
+      descriptor->color_attachment_count == 0 ||
+      descriptor->color_attachment_count > 1) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (!nybler_backend_supports_render_pass_ex(encoder->device)) {
+    return NYBLER_ERROR_UNSUPPORTED;
+  }
+
+  for (i = 0; i < descriptor->color_attachment_count; ++i) {
+    const NyblerRenderPassColorAttachmentEx *attachment =
+      &descriptor->color_attachments[i];
+    NyblerResult result =
+      nybler_validate_attachment_view(encoder->device, attachment->view);
+    uint32_t attachment_samples;
+
+    if (result != NYBLER_OK) return result;
+    if (!nybler_in_range(attachment->load_op, NYBLER_LOAD_OP_LOAD,
+                         NYBLER_LOAD_OP_DONT_CARE) ||
+        !nybler_in_range(attachment->store_op, NYBLER_STORE_OP_STORE,
+                         NYBLER_STORE_OP_DISCARD)) {
+      return NYBLER_ERROR_INVALID_ARGUMENT;
+    }
+    attachment_samples =
+      attachment->view->texture->descriptor.sample_count;
+    if (attachment_samples != 1 && attachment_samples != 4) {
+      return NYBLER_ERROR_INVALID_ARGUMENT;
+    }
+    if (sample_count == 0) sample_count = attachment_samples;
+    if (sample_count != attachment_samples) {
+      return NYBLER_ERROR_INVALID_ARGUMENT;
+    }
+    if (attachment_samples == 4 &&
+        !nybler_device_supports_capability(
+          encoder->device, NYBLER_CAPABILITY_MSAA)) {
+      return NYBLER_ERROR_UNSUPPORTED;
+    }
+    if (attachment->resolve_view) {
+      result = nybler_validate_attachment_view(
+        encoder->device, attachment->resolve_view);
+      if (result != NYBLER_OK) return result;
+      if (attachment_samples == 1 ||
+          attachment->resolve_view->texture->descriptor.sample_count != 1 ||
+          attachment->resolve_view->descriptor.format !=
+            attachment->view->descriptor.format) {
+        return NYBLER_ERROR_INVALID_ARGUMENT;
+      }
+    } else if (attachment_samples > 1) {
+      return NYBLER_ERROR_INVALID_ARGUMENT;
+    }
+  }
+
+  if (descriptor->depth_stencil_attachment) {
+    const NyblerRenderPassDepthStencilAttachment *attachment =
+      descriptor->depth_stencil_attachment;
+    NyblerResult result =
+      nybler_validate_attachment_view(encoder->device, attachment->view);
+
+    if (result != NYBLER_OK) return result;
+    if (!nybler_device_supports_capability(
+          encoder->device, NYBLER_CAPABILITY_DEPTH_STENCIL)) {
+      return NYBLER_ERROR_UNSUPPORTED;
+    }
+    if (!nybler_texture_is_depth(attachment->view->descriptor.format) ||
+        attachment->view->texture->descriptor.sample_count != sample_count ||
+        !nybler_in_range(attachment->depth_load_op, NYBLER_LOAD_OP_LOAD,
+                         NYBLER_LOAD_OP_DONT_CARE) ||
+        !nybler_in_range(attachment->depth_store_op, NYBLER_STORE_OP_STORE,
+                         NYBLER_STORE_OP_DISCARD) ||
+        !nybler_in_range(attachment->stencil_load_op, NYBLER_LOAD_OP_LOAD,
+                         NYBLER_LOAD_OP_DONT_CARE) ||
+        !nybler_in_range(attachment->stencil_store_op, NYBLER_STORE_OP_STORE,
+                         NYBLER_STORE_OP_DISCARD)) {
+      return NYBLER_ERROR_INVALID_ARGUMENT;
+    }
+  }
+
+  memset(&command, 0, sizeof(command));
+  command.kind = NYBLER_COMMAND_BEGIN_RENDER_PASS_EX;
+  command.data.render_pass_ex.attachment_count =
+    descriptor->color_attachment_count;
+  command.data.render_pass_ex.attachments =
+    (NyblerRenderPassColorAttachmentEx *)calloc(
+      descriptor->color_attachment_count,
+      sizeof(*command.data.render_pass_ex.attachments));
+  if (!command.data.render_pass_ex.attachments) {
+    return NYBLER_ERROR_OUT_OF_MEMORY;
+  }
+  memcpy(
+    command.data.render_pass_ex.attachments,
+    descriptor->color_attachments,
+    descriptor->color_attachment_count *
+      sizeof(*command.data.render_pass_ex.attachments));
+  if (descriptor->depth_stencil_attachment) {
+    command.data.render_pass_ex.depth_stencil =
+      (NyblerRenderPassDepthStencilAttachment *)calloc(
+        1, sizeof(*command.data.render_pass_ex.depth_stencil));
+    if (!command.data.render_pass_ex.depth_stencil) {
+      nybler_free_render_pass_ex_command(&command);
+      return NYBLER_ERROR_OUT_OF_MEMORY;
+    }
+    *command.data.render_pass_ex.depth_stencil =
+      *descriptor->depth_stencil_attachment;
+  }
+  if (descriptor->label) {
+    command.data.render_pass_ex.label =
+      nybler_internal_duplicate_string(descriptor->label);
+    if (!command.data.render_pass_ex.label) {
+      nybler_free_render_pass_ex_command(&command);
+      return NYBLER_ERROR_OUT_OF_MEMORY;
+    }
+  }
+
+  if (nybler_encoder_append(encoder, &command) != NYBLER_OK) {
+    nybler_free_render_pass_ex_command(&command);
+    return NYBLER_ERROR_OUT_OF_MEMORY;
+  }
+
+  pass = (NyblerRenderPassEncoder *)calloc(1, sizeof(*pass));
+  if (!pass) {
+    encoder->command_count--;
+    nybler_free_render_pass_ex_command(&command);
+    return NYBLER_ERROR_OUT_OF_MEMORY;
+  }
+  free(encoder->active_pass);
+  pass->encoder = encoder;
+  pass->ended = 0;
+  encoder->active_pass = pass;
+  *out_pass = pass;
   return NYBLER_OK;
 }
 

@@ -56,18 +56,40 @@ int main(void) {
   NyblerTexture *texture = NULL;
   NyblerTexture *mip_texture = NULL;
   NyblerTextureView *view = NULL;
+  NyblerTextureView *base_view = NULL;
+  NyblerTexture *msaa_texture = NULL;
+  NyblerTexture *resolve_texture = NULL;
+  NyblerTexture *depth_texture = NULL;
+  NyblerTexture *depth_mismatch_texture = NULL;
+  NyblerTextureView *msaa_view = NULL;
+  NyblerTextureView *resolve_view = NULL;
+  NyblerTextureView *depth_view = NULL;
+  NyblerTextureView *depth_mismatch_view = NULL;
   NyblerSampler *sampler = NULL;
   NyblerSampler *compare_sampler = NULL;
   NyblerBindGroupLayout *layout = NULL;
   NyblerBindGroup *group = NULL;
+  NyblerBindGroup *pooled_group_a = NULL;
+  NyblerBindGroup *pooled_group_b = NULL;
+  NyblerBindGroup *pooled_group_c = NULL;
+  NyblerPipelineCache *cache = NULL;
+  NyblerDescriptorPool *pool = NULL;
   NyblerShaderModule *vertex_module = NULL;
   NyblerShaderModule *fragment_module = NULL;
   NyblerRenderPipeline *pipeline = NULL;
+  NyblerRenderPipeline *ex_pipeline = NULL;
+  NyblerRenderPipeline *advanced_pipeline = NULL;
+  NyblerRenderPipeline *single_sample_depth_pipeline = NULL;
   NyblerCommandEncoder *encoder = NULL;
   NyblerCommandEncoder *mip_encoder = NULL;
+  NyblerCommandEncoder *ex_encoder = NULL;
+  NyblerCommandEncoder *invalid_encoder = NULL;
   NyblerCommandBuffer *mip_commands = NULL;
+  NyblerCommandBuffer *ex_commands = NULL;
   NyblerRenderPassEncoder *pass = NULL;
   NyblerRenderPassEncoder *nested = NULL;
+  NyblerRenderPassEncoder *ex_pass = NULL;
+  NyblerRenderPassEncoder *advanced_pass = NULL;
   NyblerCommandBuffer *commands = NULL;
   float readback[12] = {0};
   int ok = 1;
@@ -337,20 +359,387 @@ int main(void) {
   ) && ok;
   commands = NULL; /* nybler_queue_submit() takes ownership. */
 
+  /* Advanced resources: texture views, cached pipelines, pooled bind groups,
+   * and view-based render passes. Each capability is checked before use. */
+  {
+    NyblerTextureViewDescriptor base_view_descriptor = {0};
+    NyblerResult result;
+
+    base_view_descriptor.texture = texture;
+    base_view_descriptor.format = NYBLER_TEXTURE_FORMAT_RGBA8_UNORM;
+    base_view_descriptor.dimension = NYBLER_TEXTURE_VIEW_DIMENSION_2D;
+    result = nybler_device_create_texture_view(
+      device, &base_view_descriptor, &base_view);
+    if (capabilities & NYBLER_CAPABILITY_TEXTURE_VIEWS) {
+      ok = check(result == NYBLER_OK, "create base texture view") && ok;
+    } else {
+      ok = check(
+        result == NYBLER_ERROR_UNSUPPORTED,
+        "reject texture view without capability"
+      ) && ok;
+    }
+  }
+
+  {
+    NyblerPipelineCacheDescriptor cache_descriptor = {0};
+    NyblerResult result;
+
+    cache_descriptor.version = 1;
+    cache_descriptor.label = "pipeline cache";
+    result = nybler_device_create_pipeline_cache(device, &cache_descriptor, &cache);
+    if (capabilities & NYBLER_CAPABILITY_PIPELINE_CACHE) {
+      ok = check(result == NYBLER_OK, "create pipeline cache") && ok;
+      if (result == NYBLER_OK) {
+        uint8_t *data = NULL;
+        size_t size = 0;
+        ok = check(
+          nybler_pipeline_cache_get_data(cache, &data, &size) == NYBLER_OK,
+          "read pipeline cache data"
+        ) && ok;
+        nybler_pipeline_cache_data_release(data);
+      }
+    } else {
+      ok = check(
+        result == NYBLER_ERROR_UNSUPPORTED,
+        "reject pipeline cache without capability"
+      ) && ok;
+    }
+  }
+
+  {
+    NyblerRenderPipelineDescriptorEx descriptor = {0};
+    NyblerRenderPipelineDescriptorEx invalid;
+    NyblerResult result;
+
+    descriptor.version = 1;
+    descriptor.base = &pipeline_descriptor;
+    descriptor.sample_count = 1;
+    descriptor.cache = cache;
+    result = nybler_device_create_render_pipeline_ex(
+      device, &descriptor, &ex_pipeline);
+    ok = check(result == NYBLER_OK, "create EX render pipeline") && ok;
+    invalid = descriptor;
+    invalid.version = 0;
+    ok = check(
+      nybler_device_create_render_pipeline_ex(
+        device, &invalid, &advanced_pipeline) != NYBLER_OK,
+      "reject unsupported EX pipeline version"
+    ) && ok;
+  }
+
+  {
+    NyblerDescriptorPoolDescriptor pool_descriptor = {0};
+    NyblerResult result;
+
+    pool_descriptor.version = 1;
+    pool_descriptor.max_bind_groups = 2;
+    pool_descriptor.label = "descriptor pool";
+    result = nybler_device_create_descriptor_pool(device, &pool_descriptor, &pool);
+    if (capabilities & NYBLER_CAPABILITY_DESCRIPTOR_POOLING) {
+      ok = check(result == NYBLER_OK, "create descriptor pool") && ok;
+      if (result == NYBLER_OK) {
+        NyblerBindGroupEntryEx entry = {0};
+        NyblerBindGroupDescriptorEx descriptor = {0};
+
+        entry.binding = 0;
+        entry.buffer = uniform;
+        descriptor.version = 1;
+        descriptor.layout = layout;
+        descriptor.entries = &entry;
+        descriptor.entry_count = 1;
+        descriptor.label = "pooled group";
+        ok = check(
+          nybler_descriptor_pool_create_bind_group(
+            pool, &descriptor, &pooled_group_a) == NYBLER_OK,
+          "allocate first pooled bind group"
+        ) && ok;
+        ok = check(
+          nybler_descriptor_pool_create_bind_group(
+            pool, &descriptor, &pooled_group_b) == NYBLER_OK,
+          "allocate second pooled bind group"
+        ) && ok;
+        ok = check(
+          nybler_descriptor_pool_create_bind_group(
+            pool, &descriptor, &pooled_group_c) == NYBLER_ERROR_OUT_OF_MEMORY,
+          "reject descriptor pool exhaustion"
+        ) && ok;
+        nybler_bind_group_release(pooled_group_a);
+        pooled_group_a = NULL;
+        ok = check(
+          nybler_descriptor_pool_create_bind_group(
+            pool, &descriptor, &pooled_group_c) == NYBLER_OK,
+          "reuse released descriptor pool slot"
+        ) && ok;
+      }
+    } else {
+      ok = check(
+        result == NYBLER_ERROR_UNSUPPORTED,
+        "reject descriptor pool without capability"
+      ) && ok;
+    }
+  }
+
+  ok = check(
+    nybler_device_create_command_encoder(device, &ex_encoder) == NYBLER_OK,
+    "create EX command encoder"
+  ) && ok;
+  {
+    NyblerRenderPassColorAttachmentEx attachment = {0};
+    NyblerRenderPassDescriptorEx descriptor = {0};
+    NyblerResult result;
+
+    attachment.view = base_view;
+    attachment.clear_value = (NyblerColor){0.25f, 0.5f, 0.75f, 1.0f};
+    attachment.load_op = NYBLER_LOAD_OP_CLEAR;
+    attachment.store_op = NYBLER_STORE_OP_STORE;
+    descriptor.version = 1;
+    descriptor.color_attachments = &attachment;
+    descriptor.color_attachment_count = 1;
+    descriptor.label = "EX pass";
+    result = nybler_command_encoder_begin_render_pass_ex(
+      ex_encoder, &descriptor, &ex_pass);
+    if (base_view) {
+      ok = check(result == NYBLER_OK, "begin EX render pass") && ok;
+      if (result == NYBLER_OK) {
+        nybler_render_pass_set_pipeline(ex_pass, ex_pipeline);
+        nybler_render_pass_set_bind_group(ex_pass, 0, group);
+        nybler_render_pass_set_vertex_buffer(ex_pass, 0, vertices, 0);
+        nybler_render_pass_draw(ex_pass, 3, 1, 0, 0);
+        nybler_render_pass_end(ex_pass);
+        ok = check(
+          nybler_command_encoder_finish(ex_encoder, &ex_commands) == NYBLER_OK,
+          "finish EX command buffer"
+        ) && ok;
+        ok = check(
+          nybler_queue_submit(queue, 1, &ex_commands) == NYBLER_OK,
+          "submit EX command buffer"
+        ) && ok;
+        ex_commands = NULL; /* nybler_queue_submit() takes ownership. */
+      }
+    } else {
+      ok = check(
+        result != NYBLER_OK,
+        "reject EX render pass without texture views"
+      ) && ok;
+    }
+  }
+
+  {
+    const uint32_t advanced_caps = NYBLER_CAPABILITY_TEXTURE_VIEWS |
+      NYBLER_CAPABILITY_MSAA | NYBLER_CAPABILITY_DEPTH_STENCIL;
+
+    if ((capabilities & advanced_caps) == advanced_caps) {
+      NyblerTextureDescriptor texture_descriptor_ex = {0};
+      NyblerTextureViewDescriptor view_descriptor_ex = {0};
+      NyblerDepthStencilState depth_state = {0};
+      NyblerRenderPipelineDescriptorEx descriptor = {0};
+      NyblerRenderPassColorAttachmentEx attachment = {0};
+      NyblerRenderPassDepthStencilAttachment depth_attachment = {0};
+      NyblerRenderPassDescriptorEx pass_descriptor_ex = {0};
+      NyblerCommandEncoder *advanced_encoder = NULL;
+      NyblerCommandBuffer *advanced_commands = NULL;
+      NyblerResult result;
+
+      texture_descriptor_ex.format = NYBLER_TEXTURE_FORMAT_RGBA8_UNORM;
+      texture_descriptor_ex.size = extent;
+      texture_descriptor_ex.mip_level_count = 1;
+      texture_descriptor_ex.sample_count = 4;
+      texture_descriptor_ex.usage = NYBLER_TEXTURE_USAGE_RENDER_ATTACHMENT;
+      result = nybler_device_create_texture(
+        device, &texture_descriptor_ex, &msaa_texture);
+      ok = check(result == NYBLER_OK, "create 4x color texture") && ok;
+
+      texture_descriptor_ex.sample_count = 1;
+      result = nybler_device_create_texture(
+        device, &texture_descriptor_ex, &resolve_texture);
+      ok = check(result == NYBLER_OK, "create resolve texture") && ok;
+
+      texture_descriptor_ex.format = NYBLER_TEXTURE_FORMAT_DEPTH24_PLUS;
+      texture_descriptor_ex.sample_count = 4;
+      result = nybler_device_create_texture(
+        device, &texture_descriptor_ex, &depth_texture);
+      ok = check(result == NYBLER_OK, "create 4x depth texture") && ok;
+
+      texture_descriptor_ex.sample_count = 1;
+      result = nybler_device_create_texture(
+        device, &texture_descriptor_ex, &depth_mismatch_texture);
+      ok = check(result == NYBLER_OK, "create single-sample depth texture") && ok;
+
+      view_descriptor_ex.texture = msaa_texture;
+      view_descriptor_ex.format = NYBLER_TEXTURE_FORMAT_RGBA8_UNORM;
+      view_descriptor_ex.dimension = NYBLER_TEXTURE_VIEW_DIMENSION_2D;
+      result = nybler_device_create_texture_view(
+        device, &view_descriptor_ex, &msaa_view);
+      ok = check(result == NYBLER_OK, "create 4x color view") && ok;
+
+      view_descriptor_ex.texture = resolve_texture;
+      result = nybler_device_create_texture_view(
+        device, &view_descriptor_ex, &resolve_view);
+      ok = check(result == NYBLER_OK, "create resolve view") && ok;
+
+      view_descriptor_ex.texture = depth_texture;
+      view_descriptor_ex.format = NYBLER_TEXTURE_FORMAT_DEPTH24_PLUS;
+      view_descriptor_ex.dimension = NYBLER_TEXTURE_VIEW_DIMENSION_DEPTH_2D;
+      result = nybler_device_create_texture_view(
+        device, &view_descriptor_ex, &depth_view);
+      ok = check(result == NYBLER_OK, "create 4x depth view") && ok;
+
+      view_descriptor_ex.texture = depth_mismatch_texture;
+      result = nybler_device_create_texture_view(
+        device, &view_descriptor_ex, &depth_mismatch_view);
+      ok = check(result == NYBLER_OK, "create single-sample depth view") && ok;
+
+      depth_state.format = NYBLER_TEXTURE_FORMAT_DEPTH24_PLUS;
+      depth_state.depth_write_enabled = 1;
+      depth_state.depth_compare = NYBLER_COMPARE_FUNCTION_LESS;
+      descriptor.version = 1;
+      descriptor.base = &pipeline_descriptor;
+      descriptor.sample_count = 4;
+      descriptor.depth_stencil = &depth_state;
+      descriptor.cache = cache;
+      result = nybler_device_create_render_pipeline_ex(
+        device, &descriptor, &advanced_pipeline);
+      ok = check(result == NYBLER_OK, "create MSAA depth pipeline") && ok;
+
+      descriptor.sample_count = 1;
+      result = nybler_device_create_render_pipeline_ex(
+        device, &descriptor, &single_sample_depth_pipeline);
+      ok = check(
+        result == NYBLER_OK, "create single-sample depth pipeline") && ok;
+      descriptor.sample_count = 4;
+
+      ok = check(
+        nybler_device_create_command_encoder(device, &invalid_encoder) == NYBLER_OK,
+        "create validation command encoder"
+      ) && ok;
+      attachment.view = base_view;
+      attachment.resolve_view = resolve_view;
+      attachment.load_op = NYBLER_LOAD_OP_CLEAR;
+      attachment.store_op = NYBLER_STORE_OP_STORE;
+      pass_descriptor_ex.version = 1;
+      pass_descriptor_ex.color_attachments = &attachment;
+      pass_descriptor_ex.color_attachment_count = 1;
+      pass_descriptor_ex.depth_stencil_attachment = NULL;
+      ok = check(
+        nybler_command_encoder_begin_render_pass_ex(
+          invalid_encoder, &pass_descriptor_ex, &advanced_pass) != NYBLER_OK,
+        "reject resolve view for single-sample color"
+      ) && ok;
+
+      attachment.view = msaa_view;
+      attachment.resolve_view = NULL;
+      attachment.load_op = NYBLER_LOAD_OP_CLEAR;
+      attachment.store_op = NYBLER_STORE_OP_STORE;
+      pass_descriptor_ex.version = 1;
+      pass_descriptor_ex.color_attachments = &attachment;
+      pass_descriptor_ex.color_attachment_count = 1;
+      ok = check(
+        nybler_command_encoder_begin_render_pass_ex(
+          invalid_encoder, &pass_descriptor_ex, &advanced_pass) != NYBLER_OK,
+        "reject multisample color without resolve view"
+      ) && ok;
+
+      attachment.resolve_view = resolve_view;
+      depth_attachment.view = depth_mismatch_view;
+      depth_attachment.depth_clear_value = 1.0f;
+      depth_attachment.depth_load_op = NYBLER_LOAD_OP_CLEAR;
+      depth_attachment.depth_store_op = NYBLER_STORE_OP_STORE;
+      depth_attachment.stencil_load_op = NYBLER_LOAD_OP_DONT_CARE;
+      depth_attachment.stencil_store_op = NYBLER_STORE_OP_DISCARD;
+      pass_descriptor_ex.depth_stencil_attachment = &depth_attachment;
+      ok = check(
+        nybler_command_encoder_begin_render_pass_ex(
+          invalid_encoder, &pass_descriptor_ex, &advanced_pass) != NYBLER_OK,
+        "reject depth sample count mismatch"
+      ) && ok;
+      depth_attachment.view = depth_view;
+      nybler_command_encoder_release(invalid_encoder);
+      invalid_encoder = NULL;
+
+      ok = check(
+        nybler_device_create_command_encoder(device, &advanced_encoder) == NYBLER_OK,
+        "create MSAA command encoder"
+      ) && ok;
+      result = nybler_command_encoder_begin_render_pass_ex(
+        advanced_encoder, &pass_descriptor_ex, &advanced_pass);
+      ok = check(result == NYBLER_OK, "begin MSAA depth EX pass") && ok;
+      if (result == NYBLER_OK) {
+        nybler_render_pass_set_pipeline(advanced_pass, advanced_pipeline);
+        nybler_render_pass_set_bind_group(advanced_pass, 0, group);
+        nybler_render_pass_set_vertex_buffer(advanced_pass, 0, vertices, 0);
+        nybler_render_pass_draw(advanced_pass, 3, 1, 0, 0);
+        nybler_render_pass_end(advanced_pass);
+        ok = check(
+          nybler_command_encoder_finish(advanced_encoder, &advanced_commands) == NYBLER_OK,
+          "finish MSAA command buffer"
+        ) && ok;
+        ok = check(
+          nybler_queue_submit(queue, 1, &advanced_commands) == NYBLER_OK,
+          "submit MSAA command buffer"
+        ) && ok;
+        advanced_commands = NULL; /* nybler_queue_submit() takes ownership. */
+      }
+      nybler_command_encoder_release(advanced_encoder);
+      advanced_encoder = NULL;
+    } else {
+      NyblerRenderPipelineDescriptorEx descriptor = {0};
+      NyblerDepthStencilState depth_state = {0};
+
+      descriptor.version = 1;
+      descriptor.base = &pipeline_descriptor;
+      descriptor.sample_count = 4;
+      ok = check(
+        nybler_device_create_render_pipeline_ex(
+          device, &descriptor, &advanced_pipeline) == NYBLER_ERROR_UNSUPPORTED,
+        "reject MSAA pipeline without capability"
+      ) && ok;
+
+      descriptor.sample_count = 1;
+      depth_state.format = NYBLER_TEXTURE_FORMAT_DEPTH24_PLUS;
+      depth_state.depth_compare = NYBLER_COMPARE_FUNCTION_LESS;
+      descriptor.depth_stencil = &depth_state;
+      ok = check(
+        nybler_device_create_render_pipeline_ex(
+          device, &descriptor, &advanced_pipeline) == NYBLER_ERROR_UNSUPPORTED,
+        "reject depth pipeline without capability"
+      ) && ok;
+    }
+  }
+
   printf("nybler resources smoke: buffer/texture/sampler/pipeline/pass/queue ok\n");
 
   nybler_command_buffer_release(mip_commands);
+  nybler_command_buffer_release(ex_commands);
   nybler_command_encoder_release(mip_encoder);
   nybler_command_encoder_release(encoder);
+  nybler_command_encoder_release(ex_encoder);
+  nybler_command_encoder_release(invalid_encoder);
   nybler_render_pipeline_release(pipeline);
+  nybler_render_pipeline_release(ex_pipeline);
+  nybler_render_pipeline_release(advanced_pipeline);
+  nybler_render_pipeline_release(single_sample_depth_pipeline);
   nybler_shader_module_release(fragment_module);
   nybler_shader_module_release(vertex_module);
   nybler_bind_group_release(group);
+  nybler_bind_group_release(pooled_group_a);
+  nybler_bind_group_release(pooled_group_b);
+  nybler_bind_group_release(pooled_group_c);
   nybler_bind_group_layout_release(layout);
+  nybler_descriptor_pool_release(pool);
+  nybler_pipeline_cache_release(cache);
   nybler_sampler_release(sampler);
   nybler_sampler_release(compare_sampler);
   nybler_texture_view_release(view);
+  nybler_texture_view_release(base_view);
+  nybler_texture_view_release(msaa_view);
+  nybler_texture_view_release(resolve_view);
+  nybler_texture_view_release(depth_view);
+  nybler_texture_view_release(depth_mismatch_view);
   nybler_texture_release(mip_texture);
+  nybler_texture_release(msaa_texture);
+  nybler_texture_release(resolve_texture);
+  nybler_texture_release(depth_texture);
+  nybler_texture_release(depth_mismatch_texture);
   nybler_texture_release(texture);
   nybler_buffer_release(uniform);
   nybler_buffer_release(vertices);

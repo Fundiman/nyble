@@ -44,6 +44,7 @@ void nybler_backend_destroy_texture_view(NyblerTextureView *view);
 NyblerResult nybler_backend_generate_mipmaps(NyblerTexture *texture);
 
 uint32_t nybler_backend_get_capabilities(const NyblerDevice *device);
+int nybler_backend_supports_render_pass_ex(const NyblerDevice *device);
 
 NyblerResult nybler_backend_create_sampler(
   NyblerDevice *device,
@@ -61,7 +62,29 @@ NyblerResult nybler_backend_create_bind_group(
   NyblerDevice *device,
   NyblerBindGroup *group
 );
+NyblerResult nybler_backend_create_pooled_bind_group(
+  NyblerDevice *device,
+  NyblerBindGroup *group,
+  NyblerDescriptorPool *pool
+);
 void nybler_backend_destroy_bind_group(NyblerBindGroup *group);
+
+NyblerResult nybler_backend_create_pipeline_cache(
+  NyblerDevice *device,
+  NyblerPipelineCache *cache
+);
+NyblerResult nybler_backend_get_pipeline_cache_data(
+  const NyblerPipelineCache *cache,
+  uint8_t **out_data,
+  size_t *out_size
+);
+void nybler_backend_destroy_pipeline_cache(NyblerPipelineCache *cache);
+
+NyblerResult nybler_backend_create_descriptor_pool(
+  NyblerDevice *device,
+  NyblerDescriptorPool *pool
+);
+void nybler_backend_destroy_descriptor_pool(NyblerDescriptorPool *pool);
 
 NyblerResult nybler_backend_create_pipeline(
   NyblerDevice *device,

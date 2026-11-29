@@ -102,6 +102,24 @@ struct NyblerBindGroup {
   NyblerBindGroupEntryStorage *entries;
   size_t entry_count;
   char *label;
+  /* Borrowed when this group was allocated from a descriptor pool. */
+  NyblerDescriptorPool *pool;
+  void *backend;
+};
+
+struct NyblerPipelineCache {
+  NyblerDevice *device;
+  const void *initial_data;
+  size_t initial_data_size;
+  char *label;
+  void *backend;
+};
+
+struct NyblerDescriptorPool {
+  NyblerDevice *device;
+  uint32_t max_bind_groups;
+  uint32_t bind_group_count;
+  char *label;
   void *backend;
 };
 
@@ -143,6 +161,11 @@ struct NyblerRenderPipeline {
   NyblerVertexAttribute *vertex_attributes;
   size_t vertex_attribute_count;
   uint32_t vertex_stride;
+  /* Additive multisample/depth state and borrowed pipeline cache. */
+  uint32_t sample_count;
+  int has_depth_stencil;
+  NyblerDepthStencilState depth_stencil;
+  const NyblerPipelineCache *cache;
   /* Pipeline-specific GLSL ES 300 generated from the modules' WGSL. */
   char *vertex_glsl;
   size_t vertex_glsl_size;
@@ -155,6 +178,7 @@ struct NyblerRenderPipeline {
 typedef enum NyblerCommandKind {
   NYBLER_COMMAND_NONE = 0,
   NYBLER_COMMAND_BEGIN_RENDER_PASS,
+  NYBLER_COMMAND_BEGIN_RENDER_PASS_EX,
   NYBLER_COMMAND_END_RENDER_PASS,
   NYBLER_COMMAND_SET_PIPELINE,
   NYBLER_COMMAND_SET_BIND_GROUP,
@@ -178,6 +202,12 @@ typedef struct NyblerCommand {
       size_t attachment_count;
       char *label;
     } render_pass;
+    struct {
+      NyblerRenderPassColorAttachmentEx *attachments;
+      size_t attachment_count;
+      NyblerRenderPassDepthStencilAttachment *depth_stencil;
+      char *label;
+    } render_pass_ex;
     struct {
       NyblerRenderPipeline *pipeline;
     } set_pipeline;

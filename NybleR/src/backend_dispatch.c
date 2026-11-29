@@ -319,9 +319,16 @@ uint32_t nybler_backend_get_capabilities(const NyblerDevice *device) {
   case NYBLER_BACKEND_MESA_VULKAN:
     return NYBLER_CAPABILITY_TEXTURE_VIEWS |
            NYBLER_CAPABILITY_MIPMAP_GENERATION |
+           NYBLER_CAPABILITY_MSAA |
+           NYBLER_CAPABILITY_DEPTH_STENCIL |
            NYBLER_CAPABILITY_TEXTURE_ARRAYS |
-           NYBLER_CAPABILITY_COMPARISON_SAMPLERS;
+           NYBLER_CAPABILITY_COMPARISON_SAMPLERS |
+           NYBLER_CAPABILITY_PIPELINE_CACHE |
+           NYBLER_CAPABILITY_DESCRIPTOR_POOLING;
   case NYBLER_BACKEND_METAL:
+    /* Metal has views, mipmaps, arrays and comparison samplers today. The
+     * advanced render-pass/pool APIs are Vulkan-only until the Metal encoder
+     * grows matching EX state; capability queries report that honestly. */
     return NYBLER_CAPABILITY_TEXTURE_VIEWS |
            NYBLER_CAPABILITY_MIPMAP_GENERATION |
            NYBLER_CAPABILITY_TEXTURE_ARRAYS |
@@ -329,6 +336,15 @@ uint32_t nybler_backend_get_capabilities(const NyblerDevice *device) {
   default:
     return 0;
   }
+}
+
+int nybler_backend_supports_render_pass_ex(const NyblerDevice *device) {
+  NyblerBackend backend;
+
+  if (!device) return 0;
+  backend = device->backend;
+  if (device->surface) backend = device->surface->backend;
+  return nybler_dispatch_is_vulkan(backend) ? 1 : 0;
 }
 
 NyblerResult nybler_backend_create_sampler(
@@ -413,6 +429,75 @@ void nybler_backend_destroy_bind_group(NyblerBindGroup *group) {
     nybler_metal_destroy_bind_group(group);
   }
   group->backend = NULL;
+}
+
+NyblerResult nybler_backend_create_pooled_bind_group(
+  NyblerDevice *device,
+  NyblerBindGroup *group,
+  NyblerDescriptorPool *pool
+) {
+  if (!device || !group || !pool) return NYBLER_ERROR_INVALID_ARGUMENT;
+
+  if (nybler_dispatch_is_vulkan(device->backend)) {
+    return nybler_vulkan_create_pooled_bind_group(device, group, pool);
+  }
+  return NYBLER_ERROR_UNSUPPORTED;
+}
+
+NyblerResult nybler_backend_create_pipeline_cache(
+  NyblerDevice *device,
+  NyblerPipelineCache *cache
+) {
+  if (!device || !cache) return NYBLER_ERROR_INVALID_ARGUMENT;
+
+  if (nybler_dispatch_is_vulkan(device->backend)) {
+    return nybler_vulkan_create_pipeline_cache(device, cache);
+  }
+  return NYBLER_ERROR_UNSUPPORTED;
+}
+
+NyblerResult nybler_backend_get_pipeline_cache_data(
+  const NyblerPipelineCache *cache,
+  uint8_t **out_data,
+  size_t *out_size
+) {
+  if (!cache || !cache->device || !out_data || !out_size) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (nybler_dispatch_is_vulkan(cache->device->backend)) {
+    return nybler_vulkan_get_pipeline_cache_data(cache, out_data, out_size);
+  }
+  return NYBLER_ERROR_UNSUPPORTED;
+}
+
+void nybler_backend_destroy_pipeline_cache(NyblerPipelineCache *cache) {
+  if (!cache || !cache->device) return;
+
+  if (nybler_dispatch_is_vulkan(cache->device->backend)) {
+    nybler_vulkan_destroy_pipeline_cache(cache);
+  }
+  cache->backend = NULL;
+}
+
+NyblerResult nybler_backend_create_descriptor_pool(
+  NyblerDevice *device,
+  NyblerDescriptorPool *pool
+) {
+  if (!device || !pool) return NYBLER_ERROR_INVALID_ARGUMENT;
+
+  if (nybler_dispatch_is_vulkan(device->backend)) {
+    return nybler_vulkan_create_descriptor_pool(device, pool);
+  }
+  return NYBLER_ERROR_UNSUPPORTED;
+}
+
+void nybler_backend_destroy_descriptor_pool(NyblerDescriptorPool *pool) {
+  if (!pool || !pool->device) return;
+
+  if (nybler_dispatch_is_vulkan(pool->device->backend)) {
+    nybler_vulkan_destroy_descriptor_pool(pool);
+  }
+  pool->backend = NULL;
 }
 
 /* Generate GLSL ES 300 for Mesa from the pipeline's exact WGSL modules and

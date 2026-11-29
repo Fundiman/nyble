@@ -192,6 +192,37 @@ typedef enum NyblerStoreOp {
   NYBLER_STORE_OP_DISCARD
 } NyblerStoreOp;
 
+/* Advanced render state. These enums and structs are appended only; the
+ * original render-pass and pipeline descriptors keep their layouts. */
+typedef enum NyblerStencilOp {
+  NYBLER_STENCIL_OP_KEEP = 0,
+  NYBLER_STENCIL_OP_ZERO,
+  NYBLER_STENCIL_OP_REPLACE,
+  NYBLER_STENCIL_OP_INCREMENT_CLAMP,
+  NYBLER_STENCIL_OP_DECREMENT_CLAMP,
+  NYBLER_STENCIL_OP_INVERT,
+  NYBLER_STENCIL_OP_INCREMENT_WRAP,
+  NYBLER_STENCIL_OP_DECREMENT_WRAP
+} NyblerStencilOp;
+
+typedef struct NyblerStencilFaceState {
+  NyblerCompareFunction compare;
+  NyblerStencilOp fail_op;
+  NyblerStencilOp depth_fail_op;
+  NyblerStencilOp pass_op;
+} NyblerStencilFaceState;
+
+typedef struct NyblerDepthStencilState {
+  NyblerTextureFormat format;
+  int depth_write_enabled;
+  NyblerCompareFunction depth_compare;
+  int stencil_enabled;
+  NyblerStencilFaceState front;
+  NyblerStencilFaceState back;
+  uint32_t stencil_read_mask;
+  uint32_t stencil_write_mask;
+} NyblerDepthStencilState;
+
 /* WHATWG DOM Node.nodeType values that NybleR exposes. */
 typedef enum NyblerNodeType {
   NYBLER_NODE_TYPE_OTHER = 0,
@@ -216,6 +247,8 @@ typedef struct NyblerTextureView NyblerTextureView;
 typedef struct NyblerSampler NyblerSampler;
 typedef struct NyblerBindGroupLayout NyblerBindGroupLayout;
 typedef struct NyblerBindGroup NyblerBindGroup;
+typedef struct NyblerPipelineCache NyblerPipelineCache;
+typedef struct NyblerDescriptorPool NyblerDescriptorPool;
 typedef struct NyblerRenderPipeline NyblerRenderPipeline;
 typedef struct NyblerComputePipeline NyblerComputePipeline;
 typedef struct NyblerCommandEncoder NyblerCommandEncoder;
@@ -433,6 +466,68 @@ typedef struct NyblerRenderPassDescriptor {
   size_t color_attachment_count;
   const char *label;
 } NyblerRenderPassDescriptor;
+
+/* View-based attachments select a mip level and/or array layer through the
+ * view. A resolve view, when present, must be single-sampled and match the
+ * color view's format. A depth/stencil attachment uses the same sample count
+ * as the color attachments. */
+typedef struct NyblerRenderPassColorAttachmentEx {
+  NyblerTextureView *view;
+  NyblerTextureView *resolve_view;
+  NyblerColor clear_value;
+  NyblerLoadOp load_op;
+  NyblerStoreOp store_op;
+} NyblerRenderPassColorAttachmentEx;
+
+typedef struct NyblerRenderPassDepthStencilAttachment {
+  NyblerTextureView *view;
+  float depth_clear_value;
+  uint32_t stencil_clear_value;
+  NyblerLoadOp depth_load_op;
+  NyblerStoreOp depth_store_op;
+  NyblerLoadOp stencil_load_op;
+  NyblerStoreOp stencil_store_op;
+} NyblerRenderPassDepthStencilAttachment;
+
+/* Additive render-pass creation. `version` must be 1 and `flags` must be zero.
+ * Advanced combinations are rejected with NYBLER_ERROR_UNSUPPORTED when the
+ * selected backend does not advertise the matching capability. */
+typedef struct NyblerRenderPassDescriptorEx {
+  uint32_t version;
+  uint32_t flags;
+  const NyblerRenderPassColorAttachmentEx *color_attachments;
+  size_t color_attachment_count;
+  const NyblerRenderPassDepthStencilAttachment *depth_stencil_attachment;
+  const char *label;
+} NyblerRenderPassDescriptorEx;
+
+/* Additive render-pipeline creation. `base` supplies all original fields and
+ * is copied; `sample_count` must be 1 or 4; `depth_stencil`, when present, is
+ * copied. A cache, when present, must come from the same device. `version`
+ * must be 1 and `flags` must be zero. */
+typedef struct NyblerRenderPipelineDescriptorEx {
+  uint32_t version;
+  uint32_t flags;
+  const NyblerRenderPipelineDescriptor *base;
+  uint32_t sample_count;
+  const NyblerDepthStencilState *depth_stencil;
+  const NyblerPipelineCache *cache;
+} NyblerRenderPipelineDescriptorEx;
+
+typedef struct NyblerPipelineCacheDescriptor {
+  uint32_t version;
+  uint32_t flags;
+  const void *initial_data;
+  size_t initial_data_size;
+  const char *label;
+} NyblerPipelineCacheDescriptor;
+
+typedef struct NyblerDescriptorPoolDescriptor {
+  uint32_t version;
+  uint32_t flags;
+  uint32_t max_bind_groups;
+  const char *label;
+} NyblerDescriptorPoolDescriptor;
 
 typedef struct NyblerComputePassDescriptor {
   const char *label;
@@ -935,9 +1030,43 @@ NYBLER_API NyblerResult nybler_device_create_bind_group_ex(
 );
 NYBLER_API void nybler_bind_group_release(NyblerBindGroup *group);
 
+/* Pipeline caches borrow their device. Cache data is caller-owned and must be
+ * released with nybler_pipeline_cache_data_release(). */
+NYBLER_API NyblerResult nybler_device_create_pipeline_cache(
+  NyblerDevice *device,
+  const NyblerPipelineCacheDescriptor *descriptor,
+  NyblerPipelineCache **out_cache
+);
+NYBLER_API NyblerResult nybler_pipeline_cache_get_data(
+  const NyblerPipelineCache *cache,
+  uint8_t **out_data,
+  size_t *out_size
+);
+NYBLER_API void nybler_pipeline_cache_data_release(uint8_t *data);
+NYBLER_API void nybler_pipeline_cache_release(NyblerPipelineCache *cache);
+
+/* Descriptor pools borrow their device. Groups created from a pool borrow it,
+ * so release the groups before the pool. */
+NYBLER_API NyblerResult nybler_device_create_descriptor_pool(
+  NyblerDevice *device,
+  const NyblerDescriptorPoolDescriptor *descriptor,
+  NyblerDescriptorPool **out_pool
+);
+NYBLER_API NyblerResult nybler_descriptor_pool_create_bind_group(
+  NyblerDescriptorPool *pool,
+  const NyblerBindGroupDescriptorEx *descriptor,
+  NyblerBindGroup **out_group
+);
+NYBLER_API void nybler_descriptor_pool_release(NyblerDescriptorPool *pool);
+
 NYBLER_API NyblerResult nybler_device_create_render_pipeline(
   NyblerDevice *device,
   const NyblerRenderPipelineDescriptor *descriptor,
+  NyblerRenderPipeline **out_pipeline
+);
+NYBLER_API NyblerResult nybler_device_create_render_pipeline_ex(
+  NyblerDevice *device,
+  const NyblerRenderPipelineDescriptorEx *descriptor,
   NyblerRenderPipeline **out_pipeline
 );
 NYBLER_API void nybler_render_pipeline_release(NyblerRenderPipeline *pipeline);
@@ -959,6 +1088,11 @@ NYBLER_API NyblerResult nybler_device_create_command_encoder(
 NYBLER_API NyblerResult nybler_command_encoder_begin_render_pass(
   NyblerCommandEncoder *encoder,
   const NyblerRenderPassDescriptor *descriptor,
+  NyblerRenderPassEncoder **out_pass
+);
+NYBLER_API NyblerResult nybler_command_encoder_begin_render_pass_ex(
+  NyblerCommandEncoder *encoder,
+  const NyblerRenderPassDescriptorEx *descriptor,
   NyblerRenderPassEncoder **out_pass
 );
 NYBLER_API void nybler_render_pass_set_pipeline(

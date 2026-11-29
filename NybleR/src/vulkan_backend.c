@@ -77,6 +77,14 @@ typedef struct NyblerVulkanBindGroup {
   VkDescriptorSet set;
 } NyblerVulkanBindGroup;
 
+typedef struct NyblerVulkanPipelineCache {
+  VkPipelineCache cache;
+} NyblerVulkanPipelineCache;
+
+typedef struct NyblerVulkanDescriptorPool {
+  VkDescriptorPool pool;
+} NyblerVulkanDescriptorPool;
+
 typedef struct NyblerVulkanPipeline {
   VkPipelineLayout layout;
   VkRenderPass render_pass;
@@ -1662,7 +1670,26 @@ void nybler_vulkan_destroy_bind_group_layout(NyblerBindGroupLayout *layout) {
   layout->backend = NULL;
 }
 
-NyblerResult nybler_vulkan_create_bind_group(NyblerDevice *device, NyblerBindGroup *group) {
+static void nybler_vulkan_release_shared_descriptor_set(
+  NyblerVulkanContext *context,
+  NyblerVulkanBindGroup *vkg,
+  NyblerDescriptorPool *pool
+) {
+  NyblerVulkanDescriptorPool *vkpool;
+
+  if (!context || !vkg || !vkg->set || !pool || !pool->backend) return;
+  vkpool = (NyblerVulkanDescriptorPool *)pool->backend;
+  if (vkpool->pool) {
+    vkFreeDescriptorSets(context->device, vkpool->pool, 1, &vkg->set);
+  }
+  vkg->set = VK_NULL_HANDLE;
+}
+
+static NyblerResult nybler_vulkan_create_bind_group_internal(
+  NyblerDevice *device,
+  NyblerBindGroup *group,
+  NyblerDescriptorPool *pool
+) {
   NyblerVulkanContext *context = nybler_vk_context(device);
   NyblerVulkanBindGroup *vkg;
   NyblerVulkanBindGroupLayout *vkl;
@@ -1671,6 +1698,7 @@ NyblerResult nybler_vulkan_create_bind_group(NyblerDevice *device, NyblerBindGro
   VkWriteDescriptorSet *writes = NULL;
   VkDescriptorBufferInfo *buffer_infos = NULL;
   VkDescriptorImageInfo *image_infos = NULL;
+  VkDescriptorPool shared_pool = VK_NULL_HANDLE;
   VkResult vr;
   size_t i;
 
@@ -1678,26 +1706,39 @@ NyblerResult nybler_vulkan_create_bind_group(NyblerDevice *device, NyblerBindGro
   if (!context) return NYBLER_ERROR_BACKEND_UNAVAILABLE;
   vkl = (NyblerVulkanBindGroupLayout *)group->layout->backend;
   if (!vkl) return NYBLER_ERROR_INVALID_ARGUMENT;
+  if (pool) {
+    NyblerVulkanDescriptorPool *vkpool =
+      (NyblerVulkanDescriptorPool *)pool->backend;
+    if (!vkpool || !vkpool->pool) return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+    shared_pool = vkpool->pool;
+  }
 
   vkg = (NyblerVulkanBindGroup *)calloc(1, sizeof(*vkg));
   if (!vkg) return NYBLER_ERROR_OUT_OF_MEMORY;
 
   if (vkl->pool_size_count > 0) {
-    memset(&pool_info, 0, sizeof(pool_info));
-    pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    pool_info.maxSets = 1;
-    pool_info.poolSizeCount = vkl->pool_size_count;
-    pool_info.pPoolSizes = vkl->pool_sizes;
-    vr = vkCreateDescriptorPool(context->device, &pool_info, NULL, &vkg->pool);
-    if (vr != VK_SUCCESS) { free(vkg); return nybler_vk_result(vr); }
+    if (shared_pool == VK_NULL_HANDLE) {
+      memset(&pool_info, 0, sizeof(pool_info));
+      pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+      pool_info.maxSets = 1;
+      pool_info.poolSizeCount = vkl->pool_size_count;
+      pool_info.pPoolSizes = vkl->pool_sizes;
+      vr = vkCreateDescriptorPool(context->device, &pool_info, NULL, &vkg->pool);
+      if (vr != VK_SUCCESS) { free(vkg); return nybler_vk_result(vr); }
+    }
 
     memset(&alloc_info, 0, sizeof(alloc_info));
     alloc_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    alloc_info.descriptorPool = vkg->pool;
+    alloc_info.descriptorPool = shared_pool != VK_NULL_HANDLE
+      ? shared_pool : vkg->pool;
     alloc_info.descriptorSetCount = 1;
     alloc_info.pSetLayouts = &vkl->set_layout;
     vr = vkAllocateDescriptorSets(context->device, &alloc_info, &vkg->set);
-    if (vr != VK_SUCCESS) { vkDestroyDescriptorPool(context->device, vkg->pool, NULL); free(vkg); return nybler_vk_result(vr); }
+    if (vr != VK_SUCCESS) {
+      if (vkg->pool) vkDestroyDescriptorPool(context->device, vkg->pool, NULL);
+      free(vkg);
+      return nybler_vk_result(vr);
+    }
   }
 
   if (group->entry_count > 0) {
@@ -1706,6 +1747,7 @@ NyblerResult nybler_vulkan_create_bind_group(NyblerDevice *device, NyblerBindGro
     image_infos = (VkDescriptorImageInfo *)calloc(group->entry_count, sizeof(VkDescriptorImageInfo));
     if (!writes || !buffer_infos || !image_infos) {
       free(writes); free(buffer_infos); free(image_infos);
+      nybler_vulkan_release_shared_descriptor_set(context, vkg, pool);
       if (vkg->pool) vkDestroyDescriptorPool(context->device, vkg->pool, NULL);
       free(vkg);
       return NYBLER_ERROR_OUT_OF_MEMORY;
@@ -1753,15 +1795,168 @@ NyblerResult nybler_vulkan_create_bind_group(NyblerDevice *device, NyblerBindGro
   return NYBLER_OK;
 }
 
+NyblerResult nybler_vulkan_create_bind_group(NyblerDevice *device, NyblerBindGroup *group) {
+  return nybler_vulkan_create_bind_group_internal(device, group, NULL);
+}
+
+NyblerResult nybler_vulkan_create_pooled_bind_group(
+  NyblerDevice *device,
+  NyblerBindGroup *group,
+  NyblerDescriptorPool *pool
+) {
+  if (!pool || !group) return NYBLER_ERROR_INVALID_ARGUMENT;
+  return nybler_vulkan_create_bind_group_internal(device, group, pool);
+}
+
 void nybler_vulkan_destroy_bind_group(NyblerBindGroup *group) {
   NyblerVulkanContext *context;
   NyblerVulkanBindGroup *vkg;
   if (!group || !group->backend) return;
   context = nybler_vk_context(group->device);
   vkg = (NyblerVulkanBindGroup *)group->backend;
+  nybler_vulkan_release_shared_descriptor_set(context, vkg, group->pool);
   if (context && vkg->pool) vkDestroyDescriptorPool(context->device, vkg->pool, NULL);
   free(vkg);
   group->backend = NULL;
+}
+
+NyblerResult nybler_vulkan_create_pipeline_cache(
+  NyblerDevice *device,
+  NyblerPipelineCache *cache
+) {
+  NyblerVulkanContext *context = nybler_vk_context(device);
+  NyblerVulkanPipelineCache *vkc;
+  VkPipelineCacheCreateInfo info;
+  VkResult vr;
+
+  if (!device || !cache) return NYBLER_ERROR_INVALID_ARGUMENT;
+  if (!context) return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+  vkc = (NyblerVulkanPipelineCache *)calloc(1, sizeof(*vkc));
+  if (!vkc) return NYBLER_ERROR_OUT_OF_MEMORY;
+
+  memset(&info, 0, sizeof(info));
+  info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+  info.initialDataSize = cache->initial_data_size;
+  info.pInitialData = cache->initial_data;
+  vr = vkCreatePipelineCache(context->device, &info, NULL, &vkc->cache);
+  if (vr != VK_SUCCESS) { free(vkc); return nybler_vk_result(vr); }
+  cache->backend = vkc;
+  return NYBLER_OK;
+}
+
+NyblerResult nybler_vulkan_get_pipeline_cache_data(
+  const NyblerPipelineCache *cache,
+  uint8_t **out_data,
+  size_t *out_size
+) {
+  NyblerVulkanContext *context;
+  NyblerVulkanPipelineCache *vkc;
+  size_t size = 0;
+  VkResult vr;
+  uint8_t *data;
+
+  if (!cache || !cache->backend || !out_data || !out_size) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  context = nybler_vk_context(cache->device);
+  if (!context) return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+  vkc = (NyblerVulkanPipelineCache *)cache->backend;
+  vr = vkGetPipelineCacheData(context->device, vkc->cache, NULL, &size);
+  if (vr != VK_SUCCESS) return nybler_vk_result(vr);
+  if (size == 0) {
+    *out_data = NULL;
+    *out_size = 0;
+    return NYBLER_OK;
+  }
+  data = (uint8_t *)malloc(size);
+  if (!data) return NYBLER_ERROR_OUT_OF_MEMORY;
+  vr = vkGetPipelineCacheData(context->device, vkc->cache, &size, data);
+  if (vr != VK_SUCCESS) { free(data); return nybler_vk_result(vr); }
+  *out_data = data;
+  *out_size = size;
+  return NYBLER_OK;
+}
+
+void nybler_vulkan_destroy_pipeline_cache(NyblerPipelineCache *cache) {
+  NyblerVulkanContext *context;
+  NyblerVulkanPipelineCache *vkc;
+  if (!cache || !cache->backend) return;
+  context = nybler_vk_context(cache->device);
+  vkc = (NyblerVulkanPipelineCache *)cache->backend;
+  if (context && vkc->cache) vkDestroyPipelineCache(context->device, vkc->cache, NULL);
+  free(vkc);
+  cache->backend = NULL;
+}
+
+NyblerResult nybler_vulkan_create_descriptor_pool(
+  NyblerDevice *device,
+  NyblerDescriptorPool *pool
+) {
+  NyblerVulkanContext *context = nybler_vk_context(device);
+  NyblerVulkanDescriptorPool *vkpool;
+  VkDescriptorPoolSize sizes[5];
+  VkDescriptorPoolCreateInfo info;
+  VkResult vr;
+  uint32_t i;
+
+  if (!device || !pool) return NYBLER_ERROR_INVALID_ARGUMENT;
+  if (!context) return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+  /* The public pool descriptor only bounds group count, so reserve a generous
+   * per-type allowance for each group instead of assuming a particular layout. */
+  if (pool->max_bind_groups > UINT32_MAX / 16) {
+    return NYBLER_ERROR_OUT_OF_MEMORY;
+  }
+  vkpool = (NyblerVulkanDescriptorPool *)calloc(1, sizeof(*vkpool));
+  if (!vkpool) return NYBLER_ERROR_OUT_OF_MEMORY;
+
+  {
+    const VkDescriptorType types[5] = {
+      VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+      VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      VK_DESCRIPTOR_TYPE_SAMPLER,
+      VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+      VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+    };
+    for (i = 0; i < 5; ++i) {
+      sizes[i].type = types[i];
+      sizes[i].descriptorCount = pool->max_bind_groups * 16;
+    }
+  }
+  memset(&info, 0, sizeof(info));
+  info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+  info.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+  info.maxSets = pool->max_bind_groups;
+  info.poolSizeCount = 5;
+  info.pPoolSizes = sizes;
+  vr = vkCreateDescriptorPool(context->device, &info, NULL, &vkpool->pool);
+  if (vr != VK_SUCCESS) { free(vkpool); return nybler_vk_result(vr); }
+  pool->backend = vkpool;
+  return NYBLER_OK;
+}
+
+void nybler_vulkan_destroy_descriptor_pool(NyblerDescriptorPool *pool) {
+  NyblerVulkanContext *context;
+  NyblerVulkanDescriptorPool *vkpool;
+  if (!pool || !pool->backend) return;
+  context = nybler_vk_context(pool->device);
+  vkpool = (NyblerVulkanDescriptorPool *)pool->backend;
+  if (context && vkpool->pool) vkDestroyDescriptorPool(context->device, vkpool->pool, NULL);
+  free(vkpool);
+  pool->backend = NULL;
+}
+
+static VkStencilOp nybler_vk_stencil_op(NyblerStencilOp op) {
+  switch (op) {
+  case NYBLER_STENCIL_OP_ZERO: return VK_STENCIL_OP_ZERO;
+  case NYBLER_STENCIL_OP_REPLACE: return VK_STENCIL_OP_REPLACE;
+  case NYBLER_STENCIL_OP_INCREMENT_CLAMP: return VK_STENCIL_OP_INCREMENT_AND_CLAMP;
+  case NYBLER_STENCIL_OP_DECREMENT_CLAMP: return VK_STENCIL_OP_DECREMENT_AND_CLAMP;
+  case NYBLER_STENCIL_OP_INVERT: return VK_STENCIL_OP_INVERT;
+  case NYBLER_STENCIL_OP_INCREMENT_WRAP: return VK_STENCIL_OP_INCREMENT_AND_WRAP;
+  case NYBLER_STENCIL_OP_DECREMENT_WRAP: return VK_STENCIL_OP_DECREMENT_AND_WRAP;
+  case NYBLER_STENCIL_OP_KEEP:
+  default: return VK_STENCIL_OP_KEEP;
+  }
 }
 
 NyblerResult nybler_vulkan_create_pipeline(NyblerDevice *device, NyblerRenderPipeline *pipeline) {
@@ -1778,11 +1973,17 @@ NyblerResult nybler_vulkan_create_pipeline(NyblerDevice *device, NyblerRenderPip
   VkPipelineMultisampleStateCreateInfo multisample;
   VkPipelineColorBlendAttachmentState blend_attachment;
   VkPipelineColorBlendStateCreateInfo blend;
+  VkPipelineDepthStencilStateCreateInfo depth_stencil;
+  VkPipelineCache vkcache = VK_NULL_HANDLE;
   VkDynamicState dynamic_states[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
   VkPipelineDynamicStateCreateInfo dynamic_state;
   VkPipelineLayoutCreateInfo layout_info;
   VkAttachmentDescription attachment;
+  VkAttachmentDescription resolve_attachment;
+  VkAttachmentDescription depth_attachment_desc;
   VkAttachmentReference color_ref;
+  VkAttachmentReference resolve_ref;
+  VkAttachmentReference depth_ref;
   VkSubpassDescription subpass;
   VkRenderPassCreateInfo rp_info;
   VkGraphicsPipelineCreateInfo gp_info;
@@ -1827,7 +2028,7 @@ NyblerResult nybler_vulkan_create_pipeline(NyblerDevice *device, NyblerRenderPip
 
   memset(&attachment, 0, sizeof(attachment));
   attachment.format = vkp->color_format;
-  attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+  attachment.samples = nybler_vk_sample_count(pipeline->sample_count);
   attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
   attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
   attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
@@ -1839,18 +2040,71 @@ NyblerResult nybler_vulkan_create_pipeline(NyblerDevice *device, NyblerRenderPip
   color_ref.attachment = 0;
   color_ref.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
+  memset(&resolve_attachment, 0, sizeof(resolve_attachment));
+  resolve_attachment.format = vkp->color_format;
+  resolve_attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+  resolve_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+  resolve_attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  resolve_attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+  resolve_attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+  resolve_attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  resolve_attachment.finalLayout = VK_IMAGE_LAYOUT_GENERAL;
+  memset(&resolve_ref, 0, sizeof(resolve_ref));
+  resolve_ref.attachment = 1;
+  resolve_ref.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+  memset(&depth_attachment_desc, 0, sizeof(depth_attachment_desc));
+  if (pipeline->has_depth_stencil) {
+    depth_attachment_desc.format = nybler_vk_format(
+      pipeline->depth_stencil.format);
+    depth_attachment_desc.samples =
+      nybler_vk_sample_count(pipeline->sample_count);
+    depth_attachment_desc.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    depth_attachment_desc.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    depth_attachment_desc.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    depth_attachment_desc.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    depth_attachment_desc.initialLayout = VK_IMAGE_LAYOUT_GENERAL;
+    depth_attachment_desc.finalLayout = VK_IMAGE_LAYOUT_GENERAL;
+  }
+  memset(&depth_ref, 0, sizeof(depth_ref));
+  depth_ref.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
   memset(&subpass, 0, sizeof(subpass));
   subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
   subpass.colorAttachmentCount = 1;
   subpass.pColorAttachments = &color_ref;
+  if (pipeline->sample_count == 4) subpass.pResolveAttachments = &resolve_ref;
+  if (pipeline->has_depth_stencil) subpass.pDepthStencilAttachment = &depth_ref;
 
   memset(&rp_info, 0, sizeof(rp_info));
   rp_info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-  rp_info.attachmentCount = 1;
-  rp_info.pAttachments = &attachment;
-  rp_info.subpassCount = 1;
-  rp_info.pSubpasses = &subpass;
-  vr = vkCreateRenderPass(context->device, &rp_info, NULL, &vkp->render_pass);
+  rp_info.attachmentCount = 1 +
+    (pipeline->sample_count == 4 ? 1 : 0) +
+    (pipeline->has_depth_stencil ? 1 : 0);
+  {
+    size_t next_attachment = 0;
+    VkAttachmentDescription *copies =
+      (VkAttachmentDescription *)calloc(rp_info.attachmentCount,
+        sizeof(*copies));
+    if (!copies) {
+      vkDestroyShaderModule(context->device, vkp->fragment_module, NULL);
+      vkDestroyShaderModule(context->device, vkp->vertex_module, NULL);
+      free(vkp);
+      return NYBLER_ERROR_OUT_OF_MEMORY;
+    }
+    copies[next_attachment++] = attachment;
+    if (pipeline->sample_count == 4) {
+      copies[next_attachment++] = resolve_attachment;
+    }
+    if (pipeline->has_depth_stencil) {
+      depth_ref.attachment = (uint32_t)next_attachment;
+      copies[next_attachment++] = depth_attachment_desc;
+    }
+    rp_info.pAttachments = copies;
+    /* vkCreateRenderPass reads the array synchronously. */
+    vr = vkCreateRenderPass(context->device, &rp_info, NULL, &vkp->render_pass);
+    free(copies);
+  }
   if (vr != VK_SUCCESS) {
     vkDestroyShaderModule(context->device, vkp->fragment_module, NULL);
     vkDestroyShaderModule(context->device, vkp->vertex_module, NULL);
@@ -1942,7 +2196,7 @@ NyblerResult nybler_vulkan_create_pipeline(NyblerDevice *device, NyblerRenderPip
 
   memset(&multisample, 0, sizeof(multisample));
   multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-  multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+  multisample.rasterizationSamples = nybler_vk_sample_count(pipeline->sample_count);
 
   memset(&blend_attachment, 0, sizeof(blend_attachment));
   blend_attachment.blendEnable = VK_FALSE;
@@ -1953,6 +2207,32 @@ NyblerResult nybler_vulkan_create_pipeline(NyblerDevice *device, NyblerRenderPip
   blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
   blend.attachmentCount = 1;
   blend.pAttachments = &blend_attachment;
+
+  memset(&depth_stencil, 0, sizeof(depth_stencil));
+  depth_stencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+  depth_stencil.depthTestEnable =
+    pipeline->has_depth_stencil ? VK_TRUE : VK_FALSE;
+  depth_stencil.depthWriteEnable =
+    pipeline->has_depth_stencil && pipeline->depth_stencil.depth_write_enabled
+      ? VK_TRUE : VK_FALSE;
+  depth_stencil.depthCompareOp = pipeline->has_depth_stencil
+    ? nybler_vk_compare(pipeline->depth_stencil.depth_compare)
+    : VK_COMPARE_OP_ALWAYS;
+  if (pipeline->has_depth_stencil && pipeline->depth_stencil.stencil_enabled) {
+    const NyblerDepthStencilState *state = &pipeline->depth_stencil;
+    depth_stencil.stencilTestEnable = VK_TRUE;
+    depth_stencil.front.failOp = nybler_vk_stencil_op(state->front.fail_op);
+    depth_stencil.front.passOp = nybler_vk_stencil_op(state->front.pass_op);
+    depth_stencil.front.depthFailOp = nybler_vk_stencil_op(state->front.depth_fail_op);
+    depth_stencil.front.compareOp = nybler_vk_compare(state->front.compare);
+    depth_stencil.front.compareMask = state->stencil_read_mask;
+    depth_stencil.front.writeMask = state->stencil_write_mask;
+    depth_stencil.back = depth_stencil.front;
+    depth_stencil.back.failOp = nybler_vk_stencil_op(state->back.fail_op);
+    depth_stencil.back.passOp = nybler_vk_stencil_op(state->back.pass_op);
+    depth_stencil.back.depthFailOp = nybler_vk_stencil_op(state->back.depth_fail_op);
+    depth_stencil.back.compareOp = nybler_vk_compare(state->back.compare);
+  }
 
   memset(&dynamic_state, 0, sizeof(dynamic_state));
   dynamic_state.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
@@ -1968,13 +2248,19 @@ NyblerResult nybler_vulkan_create_pipeline(NyblerDevice *device, NyblerRenderPip
   gp_info.pViewportState = &viewport_state;
   gp_info.pRasterizationState = &raster;
   gp_info.pMultisampleState = &multisample;
+  gp_info.pDepthStencilState = &depth_stencil;
   gp_info.pColorBlendState = &blend;
   gp_info.pDynamicState = &dynamic_state;
   gp_info.layout = vkp->layout;
   gp_info.renderPass = vkp->render_pass;
   gp_info.subpass = 0;
 
-  vr = vkCreateGraphicsPipelines(context->device, VK_NULL_HANDLE, 1, &gp_info, NULL, &vkp->pipeline);
+  if (pipeline->cache && pipeline->cache->backend) {
+    NyblerVulkanPipelineCache *vkc =
+      (NyblerVulkanPipelineCache *)pipeline->cache->backend;
+    vkcache = vkc->cache;
+  }
+  vr = vkCreateGraphicsPipelines(context->device, vkcache, 1, &gp_info, NULL, &vkp->pipeline);
   free(attrs);
   if (vr != VK_SUCCESS) {
     vkDestroyPipelineLayout(context->device, vkp->layout, NULL);
@@ -2130,6 +2416,11 @@ NyblerResult nybler_vulkan_execute(NyblerDevice *device, size_t command_count, N
   int in_compute_pass = 0;
   VkFramebuffer temp_framebuffer = VK_NULL_HANDLE;
   VkRenderPass temp_render_pass = VK_NULL_HANDLE;
+  VkAttachmentDescription *ex_attachments = NULL;
+  VkAttachmentReference *ex_color_refs = NULL;
+  VkAttachmentReference *ex_resolve_refs = NULL;
+  VkClearValue *ex_clear_values = NULL;
+  VkImageView *ex_framebuffer_views = NULL;
   uint32_t rp_width = 0, rp_height = 0;
 
   if (!device || !context) return NYBLER_ERROR_BACKEND_UNAVAILABLE;
@@ -2227,6 +2518,191 @@ NyblerResult nybler_vulkan_execute(NyblerDevice *device, size_t command_count, N
         current_vertex_slot = 0;
         break;
       }
+      case NYBLER_COMMAND_BEGIN_RENDER_PASS_EX: {
+        const size_t color_count =
+          command->data.render_pass_ex.attachment_count;
+        const NyblerRenderPassColorAttachmentEx *color_attachments =
+          command->data.render_pass_ex.attachments;
+        const NyblerRenderPassDepthStencilAttachment *depth_attachment =
+          command->data.render_pass_ex.depth_stencil;
+        size_t attachment_index = 0;
+        size_t i;
+        uint32_t sample_count = 0;
+        uint32_t framebuffer_layers = 1;
+        int has_resolve = 0;
+        VkSubpassDescription subpass;
+        VkRenderPassCreateInfo rp_info;
+        VkFramebufferCreateInfo fb_info;
+        VkRenderPassBeginInfo begin_info;
+        VkAttachmentReference depth_ref;
+
+        if (in_render_pass || in_compute_pass || !color_attachments ||
+            color_count == 0) {
+          result = NYBLER_ERROR_INVALID_ARGUMENT; goto done;
+        }
+
+        ex_attachments = (VkAttachmentDescription *)calloc(
+          color_count * 2 + 1, sizeof(*ex_attachments));
+        ex_color_refs = (VkAttachmentReference *)calloc(
+          color_count, sizeof(*ex_color_refs));
+        ex_resolve_refs = (VkAttachmentReference *)calloc(
+          color_count, sizeof(*ex_resolve_refs));
+        ex_clear_values = (VkClearValue *)calloc(
+          color_count * 2 + 1, sizeof(*ex_clear_values));
+        ex_framebuffer_views = (VkImageView *)calloc(
+          color_count * 2 + 1, sizeof(*ex_framebuffer_views));
+        if (!ex_attachments || !ex_color_refs || !ex_resolve_refs ||
+            !ex_clear_values || !ex_framebuffer_views) {
+          result = NYBLER_ERROR_OUT_OF_MEMORY; goto done;
+        }
+
+        for (i = 0; i < color_count; ++i) {
+          const NyblerRenderPassColorAttachmentEx *att = &color_attachments[i];
+          NyblerVulkanTextureView *color_view = att->view
+            ? (NyblerVulkanTextureView *)att->view->backend : NULL;
+          NyblerVulkanTexture *color_texture = att->view && att->view->texture
+            ? (NyblerVulkanTexture *)att->view->texture->backend : NULL;
+
+          if (!color_view || !color_texture || !color_view->view) {
+            result = NYBLER_ERROR_UNSUPPORTED; goto done;
+          }
+          if (sample_count == 0) {
+            sample_count = color_texture->sample_count;
+            rp_width = nybler_vk_mip_size(
+              color_texture->width, att->view->descriptor.base_mip_level);
+            rp_height = nybler_vk_mip_size(
+              color_texture->height, att->view->descriptor.base_mip_level);
+            framebuffer_layers = color_view->array_layer_count
+              ? color_view->array_layer_count : 1;
+          }
+          if (color_texture->sample_count != sample_count) {
+            result = NYBLER_ERROR_INVALID_ARGUMENT; goto done;
+          }
+
+          memset(&ex_attachments[attachment_index], 0,
+            sizeof(ex_attachments[attachment_index]));
+          ex_attachments[attachment_index].format = color_view->format;
+          ex_attachments[attachment_index].samples =
+            nybler_vk_sample_count(sample_count);
+          ex_attachments[attachment_index].loadOp = nybler_vk_load_op(att->load_op);
+          ex_attachments[attachment_index].storeOp = nybler_vk_store_op(att->store_op);
+          ex_attachments[attachment_index].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+          ex_attachments[attachment_index].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+          ex_attachments[attachment_index].initialLayout =
+            att->load_op == NYBLER_LOAD_OP_LOAD
+              ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED;
+          ex_attachments[attachment_index].finalLayout = VK_IMAGE_LAYOUT_GENERAL;
+          ex_color_refs[i].attachment = (uint32_t)attachment_index;
+          ex_color_refs[i].layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+          ex_framebuffer_views[attachment_index] = color_view->view;
+          ex_clear_values[attachment_index].color.float32[0] = att->clear_value.r;
+          ex_clear_values[attachment_index].color.float32[1] = att->clear_value.g;
+          ex_clear_values[attachment_index].color.float32[2] = att->clear_value.b;
+          ex_clear_values[attachment_index].color.float32[3] = att->clear_value.a;
+          ++attachment_index;
+
+          if (att->resolve_view) {
+            NyblerVulkanTextureView *resolve_view =
+              (NyblerVulkanTextureView *)att->resolve_view->backend;
+            if (!resolve_view || !resolve_view->view) {
+              result = NYBLER_ERROR_UNSUPPORTED; goto done;
+            }
+            memset(&ex_attachments[attachment_index], 0,
+              sizeof(ex_attachments[attachment_index]));
+            ex_attachments[attachment_index].format = resolve_view->format;
+            ex_attachments[attachment_index].samples = VK_SAMPLE_COUNT_1_BIT;
+            ex_attachments[attachment_index].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            ex_attachments[attachment_index].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            ex_attachments[attachment_index].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            ex_attachments[attachment_index].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            ex_attachments[attachment_index].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            ex_attachments[attachment_index].finalLayout = VK_IMAGE_LAYOUT_GENERAL;
+            ex_resolve_refs[i].attachment = (uint32_t)attachment_index;
+            ex_resolve_refs[i].layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            ex_framebuffer_views[attachment_index] = resolve_view->view;
+            has_resolve = 1;
+            ++attachment_index;
+          }
+        }
+
+        memset(&depth_ref, 0, sizeof(depth_ref));
+        if (depth_attachment) {
+          NyblerVulkanTextureView *depth_view = depth_attachment->view
+            ? (NyblerVulkanTextureView *)depth_attachment->view->backend : NULL;
+          if (!depth_view || !depth_view->view) {
+            result = NYBLER_ERROR_UNSUPPORTED; goto done;
+          }
+          memset(&ex_attachments[attachment_index], 0,
+            sizeof(ex_attachments[attachment_index]));
+          ex_attachments[attachment_index].format = depth_view->format;
+          ex_attachments[attachment_index].samples =
+            nybler_vk_sample_count(sample_count);
+          ex_attachments[attachment_index].loadOp =
+            nybler_vk_load_op(depth_attachment->depth_load_op);
+          ex_attachments[attachment_index].storeOp =
+            nybler_vk_store_op(depth_attachment->depth_store_op);
+          ex_attachments[attachment_index].stencilLoadOp =
+            nybler_vk_load_op(depth_attachment->stencil_load_op);
+          ex_attachments[attachment_index].stencilStoreOp =
+            nybler_vk_store_op(depth_attachment->stencil_store_op);
+          ex_attachments[attachment_index].initialLayout = VK_IMAGE_LAYOUT_GENERAL;
+          ex_attachments[attachment_index].finalLayout = VK_IMAGE_LAYOUT_GENERAL;
+          depth_ref.attachment = (uint32_t)attachment_index;
+          depth_ref.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+          ex_framebuffer_views[attachment_index] = depth_view->view;
+          ex_clear_values[attachment_index].depthStencil.depth =
+            depth_attachment->depth_clear_value;
+          ex_clear_values[attachment_index].depthStencil.stencil =
+            depth_attachment->stencil_clear_value;
+          ++attachment_index;
+        }
+
+        memset(&subpass, 0, sizeof(subpass));
+        subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        subpass.colorAttachmentCount = (uint32_t)color_count;
+        subpass.pColorAttachments = ex_color_refs;
+        subpass.pResolveAttachments = has_resolve ? ex_resolve_refs : NULL;
+        if (depth_attachment) subpass.pDepthStencilAttachment = &depth_ref;
+
+        memset(&rp_info, 0, sizeof(rp_info));
+        rp_info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+        rp_info.attachmentCount = (uint32_t)attachment_index;
+        rp_info.pAttachments = ex_attachments;
+        rp_info.subpassCount = 1;
+        rp_info.pSubpasses = &subpass;
+        vr = vkCreateRenderPass(context->device, &rp_info, NULL, &temp_render_pass);
+        if (vr != VK_SUCCESS) { result = nybler_vk_result(vr); goto done; }
+
+        memset(&fb_info, 0, sizeof(fb_info));
+        fb_info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        fb_info.renderPass = temp_render_pass;
+        fb_info.attachmentCount = (uint32_t)attachment_index;
+        fb_info.pAttachments = ex_framebuffer_views;
+        fb_info.width = rp_width;
+        fb_info.height = rp_height;
+        fb_info.layers = framebuffer_layers;
+        vr = vkCreateFramebuffer(context->device, &fb_info, NULL, &temp_framebuffer);
+        if (vr != VK_SUCCESS) { result = nybler_vk_result(vr); goto done; }
+
+        memset(&begin_info, 0, sizeof(begin_info));
+        begin_info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        begin_info.renderPass = temp_render_pass;
+        begin_info.framebuffer = temp_framebuffer;
+        begin_info.renderArea.extent.width = rp_width;
+        begin_info.renderArea.extent.height = rp_height;
+        begin_info.clearValueCount = (uint32_t)attachment_index;
+        begin_info.pClearValues = ex_clear_values;
+        vkCmdBeginRenderPass(cmd, &begin_info, VK_SUBPASS_CONTENTS_INLINE);
+        in_render_pass = 1;
+        current_pipeline = NULL;
+        current_pipeline_obj = NULL;
+        current_bind_group = NULL;
+        current_bind_group_index = 0;
+        current_vertex_buffer = NULL;
+        current_vertex_offset = 0;
+        current_vertex_slot = 0;
+        break;
+      }
       case NYBLER_COMMAND_END_RENDER_PASS:
         if (in_render_pass) {
           vkCmdEndRenderPass(cmd);
@@ -2234,6 +2710,11 @@ NyblerResult nybler_vulkan_execute(NyblerDevice *device, size_t command_count, N
         }
         if (temp_framebuffer) { vkDestroyFramebuffer(context->device, temp_framebuffer, NULL); temp_framebuffer = VK_NULL_HANDLE; }
         if (temp_render_pass) { vkDestroyRenderPass(context->device, temp_render_pass, NULL); temp_render_pass = VK_NULL_HANDLE; }
+        free(ex_attachments); ex_attachments = NULL;
+        free(ex_color_refs); ex_color_refs = NULL;
+        free(ex_resolve_refs); ex_resolve_refs = NULL;
+        free(ex_clear_values); ex_clear_values = NULL;
+        free(ex_framebuffer_views); ex_framebuffer_views = NULL;
         current_pipeline = NULL;
         current_pipeline_obj = NULL;
         break;
@@ -2576,6 +3057,11 @@ done:
   if (in_render_pass) vkCmdEndRenderPass(cmd);
   if (temp_framebuffer) vkDestroyFramebuffer(context->device, temp_framebuffer, NULL);
   if (temp_render_pass) vkDestroyRenderPass(context->device, temp_render_pass, NULL);
+  free(ex_attachments);
+  free(ex_color_refs);
+  free(ex_resolve_refs);
+  free(ex_clear_values);
+  free(ex_framebuffer_views);
   if (cmd != VK_NULL_HANDLE) {
     NyblerResult submit_result = nybler_vk_submit_and_wait(context, cmd);
     if (result == NYBLER_OK) result = submit_result;

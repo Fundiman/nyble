@@ -98,7 +98,11 @@ static_assert(
 [[maybe_unused]] void advanced_resource_wrapper_syntax(
   nybler::Device &device,
   nybler::CommandEncoder &encoder,
-  nybler::Texture &texture
+  nybler::Texture &texture,
+  nybler::TextureView &view,
+  nybler::TextureView &depth_view,
+  const NyblerRenderPipelineDescriptor &base_pipeline,
+  const NyblerBindGroupLayout *layout
 ) {
   static_assert(
     nybler::flags(
@@ -125,7 +129,6 @@ static_assert(
   view_descriptor.format = NYBLER_TEXTURE_FORMAT_RGBA8_UNORM;
   view_descriptor.dimension = static_cast<NyblerTextureViewDimension>(
     nybler::TextureViewDimension::D2);
-  nybler::TextureView view;
   (void)device.create_texture_view(view_descriptor, view);
 
   NyblerBindGroupEntryEx entry{};
@@ -133,10 +136,57 @@ static_assert(
   entry.texture_view = view.native_handle();
   NyblerBindGroupDescriptorEx group_descriptor{};
   group_descriptor.version = 1;
+  group_descriptor.layout = layout;
   group_descriptor.entries = &entry;
   group_descriptor.entry_count = 1;
   nybler::BindGroup group;
   (void)device.create_bind_group_ex(group_descriptor, group);
+
+  nybler::NyDepthStencilState depth_state{};
+  depth_state.format = NYBLER_TEXTURE_FORMAT_DEPTH24_PLUS;
+  depth_state.depth_compare = NYBLER_COMPARE_FUNCTION_LESS;
+  nybler::NyRenderPipelineDescriptorEx pipeline_descriptor{};
+  pipeline_descriptor.version = 1;
+  pipeline_descriptor.base = &base_pipeline;
+  pipeline_descriptor.sample_count = 4;
+  pipeline_descriptor.depth_stencil = &depth_state;
+
+  nybler::NyPipelineCacheDescriptor cache_descriptor{};
+  cache_descriptor.version = 1;
+  nybler::PipelineCache cache;
+  (void)device.create_pipeline_cache(cache_descriptor, cache);
+  pipeline_descriptor.cache = cache.native_handle();
+  std::vector<std::uint8_t> cache_data;
+  (void)cache.get_data(cache_data);
+  (void)cache.data();
+  nybler::RenderPipeline pipeline;
+  (void)device.create_render_pipeline_ex(pipeline_descriptor, pipeline);
+
+  nybler::NyDescriptorPoolDescriptor pool_descriptor{};
+  pool_descriptor.version = 1;
+  pool_descriptor.max_bind_groups = 1;
+  nybler::DescriptorPool pool;
+  (void)device.create_descriptor_pool(pool_descriptor, pool);
+  (void)pool.create_bind_group(group_descriptor, group);
+
+  nybler::NyRenderPassColorAttachmentEx color_attachment{};
+  color_attachment.view = view.native_handle();
+  color_attachment.load_op = NYBLER_LOAD_OP_CLEAR;
+  color_attachment.store_op = NYBLER_STORE_OP_STORE;
+  nybler::NyRenderPassDepthStencilAttachment depth_attachment{};
+  depth_attachment.view = depth_view.native_handle();
+  depth_attachment.depth_load_op = NYBLER_LOAD_OP_CLEAR;
+  depth_attachment.depth_store_op = NYBLER_STORE_OP_STORE;
+  nybler::NyRenderPassDescriptorEx pass_descriptor{};
+  pass_descriptor.version = 1;
+  pass_descriptor.color_attachments = &color_attachment;
+  pass_descriptor.color_attachment_count = 1;
+  pass_descriptor.depth_stencil_attachment = &depth_attachment;
+  nybler::RenderPassEncoder ex_pass;
+  (void)encoder.begin_render_pass_ex(pass_descriptor, ex_pass);
+  ex_pass.set_pipeline(pipeline);
+  ex_pass.set_bind_group(0, group);
+  ex_pass.end();
 
   (void)encoder.generate_mipmaps(texture);
   (void)encoder.generate_mipmaps(texture.native_handle());

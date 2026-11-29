@@ -33,7 +33,29 @@ NyblerResult nybler_vulkan_create_bind_group_layout(NyblerDevice *device, Nybler
 void nybler_vulkan_destroy_bind_group_layout(NyblerBindGroupLayout *layout);
 
 NyblerResult nybler_vulkan_create_bind_group(NyblerDevice *device, NyblerBindGroup *group);
+NyblerResult nybler_vulkan_create_pooled_bind_group(
+  NyblerDevice *device,
+  NyblerBindGroup *group,
+  NyblerDescriptorPool *pool
+);
 void nybler_vulkan_destroy_bind_group(NyblerBindGroup *group);
+
+NyblerResult nybler_vulkan_create_pipeline_cache(
+  NyblerDevice *device,
+  NyblerPipelineCache *cache
+);
+NyblerResult nybler_vulkan_get_pipeline_cache_data(
+  const NyblerPipelineCache *cache,
+  uint8_t **out_data,
+  size_t *out_size
+);
+void nybler_vulkan_destroy_pipeline_cache(NyblerPipelineCache *cache);
+
+NyblerResult nybler_vulkan_create_descriptor_pool(
+  NyblerDevice *device,
+  NyblerDescriptorPool *pool
+);
+void nybler_vulkan_destroy_descriptor_pool(NyblerDescriptorPool *pool);
 
 NyblerResult nybler_vulkan_create_pipeline(NyblerDevice *device, NyblerRenderPipeline *pipeline);
 void nybler_vulkan_destroy_pipeline(NyblerRenderPipeline *pipeline);
