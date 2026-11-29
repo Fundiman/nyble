@@ -16,6 +16,17 @@ NyblerResult nybler_vulkan_create_buffer(NyblerDevice *device, NyblerBuffer *buf
 void nybler_vulkan_destroy_buffer(NyblerBuffer *buffer);
 NyblerResult nybler_vulkan_write_buffer(NyblerBuffer *buffer, uint64_t offset, const void *data, size_t size);
 
+int nybler_vulkan_supports_timestamp_queries(const NyblerDevice *device);
+NyblerResult nybler_vulkan_get_timestamp_period(
+  const NyblerDevice *device,
+  double *out_period
+);
+NyblerResult nybler_vulkan_create_query_set(
+  NyblerDevice *device,
+  NyblerQuerySet *query_set
+);
+void nybler_vulkan_destroy_query_set(NyblerQuerySet *query_set);
+
 NyblerResult nybler_vulkan_create_texture(NyblerDevice *device, NyblerTexture *texture);
 void nybler_vulkan_destroy_texture(NyblerTexture *texture);
 

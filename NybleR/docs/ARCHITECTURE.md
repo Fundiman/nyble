@@ -142,7 +142,11 @@ swapchain, allocates backend resources, translates WebGPU-style commands, and
 presents with `vkQueuePresentKHR`. It prefers a graphics+compute queue family,
 creates real compute pipelines, inserts host/transfer/compute barriers around
 dispatches, and stages buffer copies and readback through transient command
-buffers. `src/metal_backend.mm` is a real Apple Metal backend that renders to a
+buffers. Timestamp queries use a resettable `VkQueryPool`, staged
+`vkCmdCopyQueryPoolResults` with availability bits, and CPU-side compaction to
+eight-byte ticks; the capability is advertised only when the selected queue
+reports `timestampValidBits` and the device reports a positive timestamp period.
+`src/metal_backend.mm` is a real Apple Metal backend that renders to a
 `CAMetalLayer`, generates MSL through Tint, creates compute pipeline states from
 the original WGSL's `@workgroup_size`, and presents drawables. Both compile only
 behind the private dispatch; non-Apple builds use `src/metal_backend_stub.c`.

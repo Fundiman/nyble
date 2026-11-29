@@ -89,14 +89,15 @@ Targets:
 - `vertex-arena-smoke` — retained vertex staging: reuse, geometric growth, capacity limits, deterministic stats, and descriptor validation
 - `mesa-smoke` — local Mesa clear, triangle draw, texture-to-buffer copy, and pixel readback smoke test
 - `present-smoke` — windowed surface clear, readback, present, and present-mode selection; skips cleanly when no windowed backend is available
+- `timestamp-smoke` — windowed Vulkan timestamp queries: descriptor validation, period, write/resolve, ordered readback; skips cleanly when unavailable
 - `frame-loop-smoke` — additive surface loop, frame pacing metadata, callback stop, and close-request smoke test
 - `paint-smoke` — DOM → layout → display list → colored quads → GPU readback smoke test
 - `text-smoke` — DOM → layout → display list → Trex glyph atlas → GPU readback smoke test
-- `cpp-api-smoke` — header-only C++ wrapper smoke: buffer write/read, render pass, texture copy, queue submit, readback, programmatic NyPicture rect/text drawing, NyCanvas/NyFont playback, retained vertex arena attachment, and advanced GPU resource wrappers
+- `cpp-api-smoke` — header-only C++ wrapper smoke: buffer write/read, render pass, texture copy, queue submit, readback, programmatic NyPicture rect/text drawing, NyCanvas/NyFont playback, retained vertex arena attachment, advanced GPU resource wrappers, and timestamp-query wrappers
 - `offscreen-clear-example` — buildable C quick start: headless clear, texture copy, and pixel readback
 - `paint-rect-example` — buildable C++17 quick start: `NyPicture`, `NyCanvas`, and retained vertex arena
 - `examples` — build and run both quick-start examples
-- `check` — run all fourteen smoke tests and both quick-start examples
+- `check` — run all fifteen smoke tests and both quick-start examples
 - `all` — `deps` plus `nybler`
 - `clean` — remove local build outputs
 
@@ -159,6 +160,24 @@ FIFO only. `target_fps` in `nybler_surface_run_loop()` remains the CPU-side cap
 and composes with the presentation mode. C++ callers use `create_surface_ex()`,
 `Surface::present_mode()`, `Surface::supported_present_modes()`, and
 `Surface::set_present_mode()`.
+
+GPU timestamp queries are additive and Vulkan-only. When the selected queue
+reports valid timestamp bits and the device reports a positive timestamp period,
+`nybler_device_get_capabilities()` includes
+`NYBLER_CAPABILITY_TIMESTAMP_QUERIES` and
+`nybler_device_get_timestamp_period()` returns nanoseconds per tick.
+`nybler_device_create_query_set()` creates a timestamp-only query set from a
+versioned descriptor; `nybler_command_encoder_write_timestamp()` and
+`nybler_command_encoder_resolve_query_set()` must be recorded outside passes.
+Resolve destinations need `NYBLER_BUFFER_USAGE_QUERY_RESOLVE | COPY_DST`, an
+8-byte aligned offset, and room for eight bytes per query. Vulkan copies query
+results with availability bits into a transient staging buffer, compacts
+available ticks on the CPU, and uploads them to the destination shadow so
+`nybler_buffer_read()` exposes raw ticks without waiting on unwritten queries.
+Mesa GL, Metal, software, and Vulkan devices without the feature reject queries
+with `NYBLER_ERROR_UNSUPPORTED`. C++ callers use `QuerySet`,
+`Device::create_query_set()`, `Device::timestamp_period()`,
+`CommandEncoder::write_timestamp()`, and `CommandEncoder::resolve_query_set()`.
 
 Windows are created through a private GLFW 3.5.1 runtime bridge. GLFW, Vulkan,
 Metal, Mesa, and all backend headers stay inside `NybleR/src`; no GLFW types or
@@ -262,7 +281,7 @@ names for logs and errors, including `"unknown"` for out-of-range values.
 
 The header-only `nybler.hpp` uses WebGPU names for GPU objects (`Buffer`,
 `Texture`, `TextureView`, `BindGroup`, `PipelineCache`, `DescriptorPool`,
-`RenderPipeline`, `ComputePipeline`, `Surface`, `CommandEncoder`,
+`QuerySet`, `RenderPipeline`, `ComputePipeline`, `Surface`, `CommandEncoder`,
 `RenderPassEncoder`, `ComputePassEncoder`, `CommandBuffer`, `Queue`) and NybleR's own Ny-prefixed
 names for painting (`NyCanvas`, `NyPicture`, `NyFont`, `NyVertexArena`, `NyPaint`), with `NyColor`,
 `NyRect`, `NyViewport`, `NyExtent3D`, `NyOrigin3D`, and `NyPictureItem` value

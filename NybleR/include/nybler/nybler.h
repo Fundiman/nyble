@@ -107,7 +107,11 @@ typedef enum NyblerCapability {
   NYBLER_CAPABILITY_DESCRIPTOR_POOLING = 0x0080,
   /* The backend can select presentation modes other than the FIFO default.
    * Query the actual modes per surface; FIFO is always available. */
-  NYBLER_CAPABILITY_PRESENT_MODE_SELECTION = 0x0100
+  NYBLER_CAPABILITY_PRESENT_MODE_SELECTION = 0x0100,
+  /* Timestamp queries are exposed only when the selected device and queue
+   * support them. MesaVulkan and Vulkan report this per device; Metal, Mesa GL,
+   * and the software fallback do not. */
+  NYBLER_CAPABILITY_TIMESTAMP_QUERIES = 0x0200
 } NyblerCapability;
 
 typedef enum NyblerTextureFormat {
@@ -245,6 +249,7 @@ typedef struct NyblerAdapter NyblerAdapter;
 typedef struct NyblerDevice NyblerDevice;
 typedef struct NyblerShaderModule NyblerShaderModule;
 typedef struct NyblerBuffer NyblerBuffer;
+typedef struct NyblerQuerySet NyblerQuerySet;
 typedef struct NyblerTexture NyblerTexture;
 typedef struct NyblerTextureView NyblerTextureView;
 typedef struct NyblerSampler NyblerSampler;
@@ -318,6 +323,21 @@ typedef struct NyblerBufferDescriptor {
   const void *initial_data;
   const char *label;
 } NyblerBufferDescriptor;
+
+typedef enum NyblerQueryType {
+  NYBLER_QUERY_TYPE_TIMESTAMP = 0x0001
+} NyblerQueryType;
+
+/* Versioned additive query-set creation. `version` must be 1, `flags` must be
+ * zero, and `type` must currently be NYBLER_QUERY_TYPE_TIMESTAMP. Query sets
+ * borrow their device; release them before the device. */
+typedef struct NyblerQuerySetDescriptor {
+  uint32_t version;
+  uint32_t flags;
+  NyblerQueryType type;
+  uint32_t count;
+  const char *label;
+} NyblerQuerySetDescriptor;
 
 typedef struct NyblerTextureDescriptor {
   NyblerTextureFormat format;
@@ -1049,6 +1069,24 @@ NYBLER_API NyblerResult nybler_buffer_read(
 );
 NYBLER_API void nybler_buffer_release(NyblerBuffer *buffer);
 
+/* Timestamp queries are Vulkan-only and capability-gated. The period is in
+ * nanoseconds per timestamp tick; it is zero when the capability is absent.
+ * Resolve results into a buffer with QUERY_RESOLVE | COPY_DST usage and an
+ * 8-byte aligned offset; nybler_buffer_read() then returns eight-byte ticks. */
+NYBLER_API NyblerResult nybler_device_get_timestamp_period(
+  const NyblerDevice *device,
+  double *out_period
+);
+NYBLER_API NyblerResult nybler_device_create_query_set(
+  NyblerDevice *device,
+  const NyblerQuerySetDescriptor *descriptor,
+  NyblerQuerySet **out_query_set
+);
+NYBLER_API uint32_t nybler_query_set_get_count(
+  const NyblerQuerySet *query_set
+);
+NYBLER_API void nybler_query_set_release(NyblerQuerySet *query_set);
+
 NYBLER_API NyblerResult nybler_device_create_texture(
   NyblerDevice *device,
   const NyblerTextureDescriptor *descriptor,
@@ -1225,6 +1263,23 @@ NYBLER_API NyblerResult nybler_command_encoder_copy_texture_to_buffer(
 NYBLER_API NyblerResult nybler_command_encoder_generate_mipmaps(
   NyblerCommandEncoder *encoder,
   NyblerTexture *texture
+);
+
+/* Timestamp commands must be recorded outside render and compute passes.
+ * write_timestamp() samples into one query; resolve_query_set() copies the
+ * first `count` results into `destination` at `destination_offset`. */
+NYBLER_API NyblerResult nybler_command_encoder_write_timestamp(
+  NyblerCommandEncoder *encoder,
+  NyblerQuerySet *query_set,
+  uint32_t query_index
+);
+NYBLER_API NyblerResult nybler_command_encoder_resolve_query_set(
+  NyblerCommandEncoder *encoder,
+  NyblerQuerySet *query_set,
+  uint32_t first_query,
+  uint32_t count,
+  NyblerBuffer *destination,
+  uint64_t destination_offset
 );
 
 NYBLER_API void nybler_render_pass_end(NyblerRenderPassEncoder *pass);

@@ -41,6 +41,35 @@ int check(bool condition, const char *message) {
   (void)surface.set_present_mode(nybler::PresentMode::Fifo);
 }
 
+/* Compile-only coverage for the additive timestamp-query wrapper. */
+[[maybe_unused]] void timestamp_wrapper_syntax(
+  nybler::Device &device,
+  nybler::CommandEncoder &encoder,
+  nybler::Buffer &destination
+) {
+  static_assert(
+    nybler::flags(nybler::Capability::TimestampQueries) ==
+      NYBLER_CAPABILITY_TIMESTAMP_QUERIES,
+    "typed timestamp capability must match C mask"
+  );
+
+  nybler::NyQuerySetDescriptor descriptor{};
+  descriptor.version = 1;
+  descriptor.type = static_cast<NyblerQueryType>(nybler::QueryType::Timestamp);
+  descriptor.count = 2;
+
+  nybler::QuerySet query_set;
+  (void)nybler::create_query_set(nullptr, descriptor, &query_set);
+  (void)device.create_query_set(descriptor, query_set);
+  (void)query_set.count();
+
+  double period = 0.0;
+  (void)device.timestamp_period(period);
+  (void)device.timestamp_period();
+  (void)encoder.write_timestamp(query_set, 0);
+  (void)encoder.resolve_query_set(query_set, 0, 2, destination, 0);
+}
+
 /* Compile-only coverage for the additive frame-loop wrapper. */
 [[maybe_unused]] void frame_loop_wrapper_syntax(nybler::Surface &surface) {
   nybler::NyFrameLoopOptions options{};

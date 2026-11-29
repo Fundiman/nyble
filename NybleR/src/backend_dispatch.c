@@ -182,6 +182,41 @@ void nybler_backend_destroy_buffer(NyblerBuffer *buffer) {
   buffer->backend = NULL;
 }
 
+NyblerResult nybler_backend_get_timestamp_period(
+  const NyblerDevice *device,
+  double *out_period
+) {
+  if (!device || !out_period) return NYBLER_ERROR_INVALID_ARGUMENT;
+  *out_period = 0.0;
+
+  if (nybler_dispatch_is_vulkan(
+        device->surface ? device->surface->backend : device->backend)) {
+    return nybler_vulkan_get_timestamp_period(device, out_period);
+  }
+  return NYBLER_ERROR_UNSUPPORTED;
+}
+
+NyblerResult nybler_backend_create_query_set(
+  NyblerDevice *device,
+  NyblerQuerySet *query_set
+) {
+  if (!device || !query_set) return NYBLER_ERROR_INVALID_ARGUMENT;
+
+  if (nybler_dispatch_is_vulkan(device->backend)) {
+    return nybler_vulkan_create_query_set(device, query_set);
+  }
+  return NYBLER_ERROR_UNSUPPORTED;
+}
+
+void nybler_backend_destroy_query_set(NyblerQuerySet *query_set) {
+  if (!query_set || !query_set->device) return;
+
+  if (nybler_dispatch_is_vulkan(query_set->device->backend)) {
+    nybler_vulkan_destroy_query_set(query_set);
+  }
+  query_set->backend = NULL;
+}
+
 NyblerResult nybler_backend_create_texture(
   NyblerDevice *device,
   NyblerTexture *texture
@@ -309,6 +344,7 @@ NyblerResult nybler_backend_generate_mipmaps(NyblerTexture *texture) {
 
 uint32_t nybler_backend_get_capabilities(const NyblerDevice *device) {
   NyblerBackend backend;
+  uint32_t capabilities;
 
   if (!device) return 0;
   backend = device->backend;
@@ -317,15 +353,19 @@ uint32_t nybler_backend_get_capabilities(const NyblerDevice *device) {
   switch (backend) {
   case NYBLER_BACKEND_VULKAN:
   case NYBLER_BACKEND_MESA_VULKAN:
-    return NYBLER_CAPABILITY_TEXTURE_VIEWS |
-           NYBLER_CAPABILITY_MIPMAP_GENERATION |
-           NYBLER_CAPABILITY_MSAA |
-           NYBLER_CAPABILITY_DEPTH_STENCIL |
-           NYBLER_CAPABILITY_TEXTURE_ARRAYS |
-           NYBLER_CAPABILITY_COMPARISON_SAMPLERS |
-           NYBLER_CAPABILITY_PIPELINE_CACHE |
-           NYBLER_CAPABILITY_DESCRIPTOR_POOLING |
-           NYBLER_CAPABILITY_PRESENT_MODE_SELECTION;
+    capabilities = NYBLER_CAPABILITY_TEXTURE_VIEWS |
+                   NYBLER_CAPABILITY_MIPMAP_GENERATION |
+                   NYBLER_CAPABILITY_MSAA |
+                   NYBLER_CAPABILITY_DEPTH_STENCIL |
+                   NYBLER_CAPABILITY_TEXTURE_ARRAYS |
+                   NYBLER_CAPABILITY_COMPARISON_SAMPLERS |
+                   NYBLER_CAPABILITY_PIPELINE_CACHE |
+                   NYBLER_CAPABILITY_DESCRIPTOR_POOLING |
+                   NYBLER_CAPABILITY_PRESENT_MODE_SELECTION;
+    if (nybler_vulkan_supports_timestamp_queries(device)) {
+      capabilities |= NYBLER_CAPABILITY_TIMESTAMP_QUERIES;
+    }
+    return capabilities;
   case NYBLER_BACKEND_METAL:
     /* Metal has views, mipmaps, arrays and comparison samplers today. The
      * advanced render-pass/pool APIs are Vulkan-only until the Metal encoder
@@ -756,6 +796,8 @@ static NyblerResult nybler_software_execute(
         case NYBLER_COMMAND_SET_COMPUTE_BIND_GROUP:
         case NYBLER_COMMAND_DISPATCH:
         case NYBLER_COMMAND_GENERATE_MIPMAPS:
+        case NYBLER_COMMAND_WRITE_TIMESTAMP:
+        case NYBLER_COMMAND_RESOLVE_QUERY_SET:
           result = NYBLER_ERROR_UNSUPPORTED;
           break;
         default:

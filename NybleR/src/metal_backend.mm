@@ -2184,6 +2184,11 @@ NyblerResult nybler_metal_execute(
           pass_texture = nil;
           break;
 
+        case NYBLER_COMMAND_WRITE_TIMESTAMP:
+        case NYBLER_COMMAND_RESOLVE_QUERY_SET:
+          result = NYBLER_ERROR_UNSUPPORTED;
+          break;
+
         case NYBLER_COMMAND_NONE:
         default:
           break;

@@ -39,6 +39,10 @@ typedef struct NyblerVulkanBuffer {
   VkBufferUsageFlags usage;
 } NyblerVulkanBuffer;
 
+typedef struct NyblerVulkanQuerySet {
+  VkQueryPool pool;
+} NyblerVulkanQuerySet;
+
 typedef struct NyblerVulkanTexture {
   VkImage image;
   VkDeviceMemory memory;
@@ -121,6 +125,9 @@ struct NyblerVulkanContext {
   uint32_t present_queue_family;
   uint32_t compute_queue_family;
   int compute_supported;
+  int timestamp_supported;
+  uint32_t timestamp_valid_bits;
+  double timestamp_period;
   VkQueue queue;
   VkCommandPool command_pool;
   VkFence fence;
@@ -905,6 +912,7 @@ static int nybler_vk_pick_physical_device(NyblerVulkanContext *context, NyblerSu
     uint32_t graphics_compute = UINT32_MAX;
     uint32_t present = UINT32_MAX;
     uint32_t selected;
+    uint32_t selected_timestamp_bits = 0;
 
     vkGetPhysicalDeviceQueueFamilyProperties(devices[i], &queue_count, NULL);
     if (queue_count == 0) continue;
@@ -928,19 +936,26 @@ static int nybler_vk_pick_physical_device(NyblerVulkanContext *context, NyblerSu
         if (present_support && present == UINT32_MAX) present = q;
       }
     }
-    free(queues);
-
     selected = graphics_compute != UINT32_MAX ? graphics_compute : graphics;
     if (selected != UINT32_MAX && (!context->surface || present != UINT32_MAX)) {
+      selected_timestamp_bits = queues[selected].timestampValidBits;
+      free(queues);
+
       context->physical_device = devices[i];
       context->graphics_queue_family = selected;
       context->present_queue_family = context->surface ? present : selected;
       context->compute_queue_family = selected;
       context->compute_supported = graphics_compute != UINT32_MAX;
+      /* Timestamp support is a queue property, not a VkPhysicalDeviceFeatures
+       * bit. The queue must report usable bits; timestampPeriod is checked
+       * after reading physical-device limits. */
+      context->timestamp_supported = selected_timestamp_bits > 0;
+      context->timestamp_valid_bits = selected_timestamp_bits;
       vkGetPhysicalDeviceMemoryProperties(devices[i], &context->memory_properties);
       free(devices);
       return 1;
     }
+    free(queues);
   }
   free(devices);
   return 0;
@@ -1069,6 +1084,15 @@ NyblerResult nybler_vulkan_init(NyblerDevice *device, NyblerSurface *surface, Ny
     return NYBLER_ERROR_BACKEND_UNAVAILABLE;
   }
   gladLoadVulkan(context->physical_device, nybler_vk_loader);
+  {
+    VkPhysicalDeviceProperties properties;
+    memset(&properties, 0, sizeof(properties));
+    vkGetPhysicalDeviceProperties(context->physical_device, &properties);
+    context->timestamp_period = properties.limits.timestampPeriod;
+    if (context->timestamp_supported && context->timestamp_period <= 0.0) {
+      context->timestamp_supported = 0;
+    }
+  }
 
   {
     float queue_priority = 1.0f;
@@ -1244,6 +1268,72 @@ NyblerResult nybler_vulkan_write_buffer(NyblerBuffer *buffer, uint64_t offset, c
   vkbuf = (NyblerVulkanBuffer *)buffer->backend;
   if (!context || !vkbuf) return NYBLER_ERROR_BACKEND_UNAVAILABLE;
   return nybler_vk_upload_buffer(context, vkbuf, data, size, (VkDeviceSize)offset);
+}
+
+int nybler_vulkan_supports_timestamp_queries(const NyblerDevice *device) {
+  const NyblerVulkanContext *context =
+    device ? (const NyblerVulkanContext *)device->backend_context : NULL;
+  return context && context->timestamp_supported ? 1 : 0;
+}
+
+NyblerResult nybler_vulkan_get_timestamp_period(
+  const NyblerDevice *device,
+  double *out_period
+) {
+  const NyblerVulkanContext *context =
+    device ? (const NyblerVulkanContext *)device->backend_context : NULL;
+
+  if (!out_period) return NYBLER_ERROR_INVALID_ARGUMENT;
+  *out_period = 0.0;
+  if (!context || !context->timestamp_supported) {
+    return NYBLER_ERROR_UNSUPPORTED;
+  }
+  *out_period = context->timestamp_period;
+  return NYBLER_OK;
+}
+
+NyblerResult nybler_vulkan_create_query_set(
+  NyblerDevice *device,
+  NyblerQuerySet *query_set
+) {
+  NyblerVulkanContext *context = nybler_vk_context(device);
+  NyblerVulkanQuerySet *vkquery;
+  VkQueryPoolCreateInfo info;
+  VkQueryPool pool = VK_NULL_HANDLE;
+  VkResult vr;
+
+  if (!device || !query_set || !context) return NYBLER_ERROR_INVALID_ARGUMENT;
+  if (!context->timestamp_supported) return NYBLER_ERROR_UNSUPPORTED;
+
+  memset(&info, 0, sizeof(info));
+  info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+  info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+  info.queryCount = query_set->count;
+  vr = vkCreateQueryPool(context->device, &info, NULL, &pool);
+  if (vr != VK_SUCCESS) return nybler_vk_result(vr);
+
+  vkquery = (NyblerVulkanQuerySet *)calloc(1, sizeof(*vkquery));
+  if (!vkquery) {
+    vkDestroyQueryPool(context->device, pool, NULL);
+    return NYBLER_ERROR_OUT_OF_MEMORY;
+  }
+  vkquery->pool = pool;
+  query_set->backend = vkquery;
+  return NYBLER_OK;
+}
+
+void nybler_vulkan_destroy_query_set(NyblerQuerySet *query_set) {
+  NyblerVulkanContext *context;
+  NyblerVulkanQuerySet *vkquery;
+
+  if (!query_set || !query_set->backend || !query_set->device) return;
+  context = nybler_vk_context(query_set->device);
+  vkquery = (NyblerVulkanQuerySet *)query_set->backend;
+  if (context && vkquery->pool) {
+    vkDestroyQueryPool(context->device, vkquery->pool, NULL);
+  }
+  free(vkquery);
+  query_set->backend = NULL;
 }
 
 static VkSampleCountFlagBits nybler_vk_sample_count(uint32_t sample_count) {
@@ -3080,6 +3170,106 @@ NyblerResult nybler_vulkan_execute(NyblerDevice *device, size_t command_count, N
           cmd, vktex->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
           VK_IMAGE_LAYOUT_GENERAL, vktex->aspect_mask,
           0, 1, 0, vktex->array_layers);
+        break;
+      }
+      case NYBLER_COMMAND_WRITE_TIMESTAMP: {
+        NyblerQuerySet *query_set = command->data.write_timestamp.query_set;
+        NyblerVulkanQuerySet *vkquery = query_set
+          ? (NyblerVulkanQuerySet *)query_set->backend : NULL;
+
+        if (in_render_pass || in_compute_pass) {
+          result = NYBLER_ERROR_INVALID_ARGUMENT; goto done;
+        }
+        if (!vkquery || !vkquery->pool || !context->timestamp_supported) {
+          result = NYBLER_ERROR_UNSUPPORTED; goto done;
+        }
+        vkCmdResetQueryPool(cmd, vkquery->pool,
+          command->data.write_timestamp.query_index, 1);
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+          vkquery->pool, command->data.write_timestamp.query_index);
+        break;
+      }
+      case NYBLER_COMMAND_RESOLVE_QUERY_SET: {
+        NyblerQuerySet *query_set = command->data.resolve_query_set.query_set;
+        NyblerBuffer *destination = command->data.resolve_query_set.destination;
+        NyblerVulkanQuerySet *vkquery = query_set
+          ? (NyblerVulkanQuerySet *)query_set->backend : NULL;
+        NyblerVulkanBuffer *vkdst = destination
+          ? (NyblerVulkanBuffer *)destination->backend : NULL;
+        const uint32_t count = command->data.resolve_query_set.count;
+        const uint64_t destination_offset =
+          command->data.resolve_query_set.destination_offset;
+        VkDeviceSize staging_size = 0;
+        NyblerVulkanBuffer staging;
+        void *mapped = NULL;
+        uint64_t *ticks = NULL;
+        size_t compact_size = 0;
+        uint32_t i;
+
+        if (in_render_pass || in_compute_pass) {
+          result = NYBLER_ERROR_INVALID_ARGUMENT; goto done;
+        }
+        if (!vkquery || !vkquery->pool || !vkdst || !destination->data ||
+            !context->timestamp_supported) {
+          result = NYBLER_ERROR_UNSUPPORTED; goto done;
+        }
+        if (count == 0) {
+          result = NYBLER_ERROR_INVALID_ARGUMENT; goto done;
+        }
+        staging_size = (VkDeviceSize)count * 16u;
+        memset(&staging, 0, sizeof(staging));
+        result = nybler_vk_create_buffer_object(context, staging_size,
+          VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+          &staging);
+        if (result != NYBLER_OK) goto done;
+
+        vkCmdCopyQueryPoolResults(cmd, vkquery->pool,
+          command->data.resolve_query_set.first_query, count,
+          staging.buffer, 0, 16,
+          VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+
+        /* Host-side compaction needs the query results to be complete. */
+        result = nybler_vk_submit_and_wait(context, cmd);
+        cmd = VK_NULL_HANDLE;
+        if (result != NYBLER_OK) {
+          nybler_vk_destroy_buffer_object(context, &staging);
+          goto done;
+        }
+
+        ticks = (uint64_t *)calloc(count, sizeof(uint64_t));
+        if (!ticks) {
+          nybler_vk_destroy_buffer_object(context, &staging);
+          result = NYBLER_ERROR_OUT_OF_MEMORY;
+          goto done;
+        }
+        /* calloc() succeeding proves the compact result fits in size_t. */
+        compact_size = (size_t)count * sizeof(uint64_t);
+        vr = vkMapMemory(context->device, staging.memory, 0, staging_size, 0, &mapped);
+        if (vr != VK_SUCCESS) {
+          nybler_vk_destroy_buffer_object(context, &staging);
+          free(ticks);
+          result = nybler_vk_result(vr);
+          goto done;
+        }
+        {
+          const uint64_t *records = (const uint64_t *)mapped;
+          for (i = 0; i < count; ++i) {
+            ticks[i] = records[i * 2u + 1u] ? records[i * 2u] : 0u;
+          }
+        }
+        vkUnmapMemory(context->device, staging.memory);
+        nybler_vk_destroy_buffer_object(context, &staging);
+
+        memcpy(destination->data + destination_offset, ticks, compact_size);
+        result = nybler_vk_upload_buffer(context, vkdst, ticks,
+          compact_size, (VkDeviceSize)destination_offset);
+        free(ticks);
+        if (result != NYBLER_OK) goto done;
+
+        result = nybler_vk_begin_single_use(context, &cmd);
+        if (result != NYBLER_OK) goto done;
         break;
       }
       default:

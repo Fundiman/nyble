@@ -52,6 +52,14 @@ struct NyblerBuffer {
   void *backend;
 };
 
+struct NyblerQuerySet {
+  NyblerDevice *device;
+  NyblerQueryType type;
+  uint32_t count;
+  char *label;
+  void *backend;
+};
+
 struct NyblerTexture {
   NyblerDevice *device;
   NyblerTextureDescriptor descriptor;
@@ -199,7 +207,9 @@ typedef enum NyblerCommandKind {
   NYBLER_COMMAND_SET_COMPUTE_BIND_GROUP,
   NYBLER_COMMAND_DISPATCH,
   NYBLER_COMMAND_COPY_BUFFER_TO_BUFFER,
-  NYBLER_COMMAND_GENERATE_MIPMAPS
+  NYBLER_COMMAND_GENERATE_MIPMAPS,
+  NYBLER_COMMAND_WRITE_TIMESTAMP,
+  NYBLER_COMMAND_RESOLVE_QUERY_SET
 } NyblerCommandKind;
 
 typedef struct NyblerCommand {
@@ -264,6 +274,17 @@ typedef struct NyblerCommand {
     struct {
       NyblerTexture *texture;
     } generate_mipmaps;
+    struct {
+      NyblerQuerySet *query_set;
+      uint32_t query_index;
+    } write_timestamp;
+    struct {
+      NyblerQuerySet *query_set;
+      uint32_t first_query;
+      uint32_t count;
+      NyblerBuffer *destination;
+      uint64_t destination_offset;
+    } resolve_query_set;
   } data;
 } NyblerCommand;
 

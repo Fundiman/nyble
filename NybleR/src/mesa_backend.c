@@ -1693,6 +1693,8 @@ NyblerResult nybler_mesa_execute(
       case NYBLER_COMMAND_SET_COMPUTE_BIND_GROUP:
       case NYBLER_COMMAND_DISPATCH:
       case NYBLER_COMMAND_GENERATE_MIPMAPS:
+      case NYBLER_COMMAND_WRITE_TIMESTAMP:
+      case NYBLER_COMMAND_RESOLVE_QUERY_SET:
         result = NYBLER_ERROR_UNSUPPORTED;
         goto done;
 

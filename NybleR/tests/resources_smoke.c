@@ -107,7 +107,7 @@ int main(void) {
   ok = check(queue != NULL, "get queue") && ok;
 
   capabilities = nybler_device_get_capabilities(device);
-  for (bit = 0; bit < 9; ++bit) {
+  for (bit = 0; bit < 10; ++bit) {
     const uint32_t mask = 1u << bit;
     ok = check(
       nybler_device_supports_capability(device, (NyblerCapability)mask) ==

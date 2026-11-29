@@ -339,6 +339,74 @@ void nybler_buffer_release(NyblerBuffer *buffer) {
   free(buffer);
 }
 
+NyblerResult nybler_device_get_timestamp_period(
+  const NyblerDevice *device,
+  double *out_period
+) {
+  if (!device || !out_period) return NYBLER_ERROR_INVALID_ARGUMENT;
+  *out_period = 0.0;
+  if (!nybler_device_supports_capability(
+        device, NYBLER_CAPABILITY_TIMESTAMP_QUERIES)) {
+    return NYBLER_ERROR_UNSUPPORTED;
+  }
+  return nybler_backend_get_timestamp_period(device, out_period);
+}
+
+NyblerResult nybler_device_create_query_set(
+  NyblerDevice *device,
+  const NyblerQuerySetDescriptor *descriptor,
+  NyblerQuerySet **out_query_set
+) {
+  NyblerQuerySet *query_set;
+  NyblerResult result;
+
+  if (!device || !descriptor || !out_query_set) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  *out_query_set = NULL;
+  if (descriptor->version != 1 || descriptor->flags != 0 ||
+      descriptor->type != NYBLER_QUERY_TYPE_TIMESTAMP ||
+      descriptor->count == 0) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (!nybler_device_supports_capability(
+        device, NYBLER_CAPABILITY_TIMESTAMP_QUERIES)) {
+    return NYBLER_ERROR_UNSUPPORTED;
+  }
+
+  query_set = (NyblerQuerySet *)calloc(1, sizeof(*query_set));
+  if (!query_set) return NYBLER_ERROR_OUT_OF_MEMORY;
+  if (descriptor->label) {
+    query_set->label = nybler_internal_duplicate_string(descriptor->label);
+    if (!query_set->label) {
+      free(query_set);
+      return NYBLER_ERROR_OUT_OF_MEMORY;
+    }
+  }
+  query_set->device = device;
+  query_set->type = descriptor->type;
+  query_set->count = descriptor->count;
+
+  result = nybler_backend_create_query_set(device, query_set);
+  if (result != NYBLER_OK) {
+    nybler_query_set_release(query_set);
+    return result;
+  }
+  *out_query_set = query_set;
+  return NYBLER_OK;
+}
+
+uint32_t nybler_query_set_get_count(const NyblerQuerySet *query_set) {
+  return query_set ? query_set->count : 0;
+}
+
+void nybler_query_set_release(NyblerQuerySet *query_set) {
+  if (!query_set) return;
+  nybler_backend_destroy_query_set(query_set);
+  free(query_set->label);
+  free(query_set);
+}
+
 static NyblerResult nybler_device_create_texture_common(
   NyblerDevice *device,
   const NyblerTextureDescriptor *descriptor,
@@ -1809,6 +1877,83 @@ NyblerResult nybler_command_encoder_generate_mipmaps(
   memset(&command, 0, sizeof(command));
   command.kind = NYBLER_COMMAND_GENERATE_MIPMAPS;
   command.data.generate_mipmaps.texture = texture;
+  return nybler_encoder_append(encoder, &command);
+}
+
+NyblerResult nybler_command_encoder_write_timestamp(
+  NyblerCommandEncoder *encoder,
+  NyblerQuerySet *query_set,
+  uint32_t query_index
+) {
+  NyblerCommand command;
+
+  if (!encoder || !query_set || query_set->device != encoder->device) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (nybler_encoder_has_active_pass(encoder)) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (!nybler_device_supports_capability(
+        encoder->device, NYBLER_CAPABILITY_TIMESTAMP_QUERIES)) {
+    return NYBLER_ERROR_UNSUPPORTED;
+  }
+  if (query_set->type != NYBLER_QUERY_TYPE_TIMESTAMP ||
+      query_index >= query_set->count) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+
+  memset(&command, 0, sizeof(command));
+  command.kind = NYBLER_COMMAND_WRITE_TIMESTAMP;
+  command.data.write_timestamp.query_set = query_set;
+  command.data.write_timestamp.query_index = query_index;
+  return nybler_encoder_append(encoder, &command);
+}
+
+NyblerResult nybler_command_encoder_resolve_query_set(
+  NyblerCommandEncoder *encoder,
+  NyblerQuerySet *query_set,
+  uint32_t first_query,
+  uint32_t count,
+  NyblerBuffer *destination,
+  uint64_t destination_offset
+) {
+  NyblerCommand command;
+  uint64_t required;
+
+  if (!encoder || !query_set || !destination ||
+      query_set->device != encoder->device ||
+      destination->device != encoder->device) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (nybler_encoder_has_active_pass(encoder)) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (!nybler_device_supports_capability(
+        encoder->device, NYBLER_CAPABILITY_TIMESTAMP_QUERIES)) {
+    return NYBLER_ERROR_UNSUPPORTED;
+  }
+  if (query_set->type != NYBLER_QUERY_TYPE_TIMESTAMP || count == 0 ||
+      first_query >= query_set->count ||
+      count > query_set->count - first_query) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (!(destination->usage & NYBLER_BUFFER_USAGE_QUERY_RESOLVE) ||
+      !(destination->usage & NYBLER_BUFFER_USAGE_COPY_DST) ||
+      (destination_offset & 7u) != 0) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  required = (uint64_t)count * 8u;
+  if (!nybler_buffer_fits(destination, destination_offset, required)) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+
+  memset(&command, 0, sizeof(command));
+  command.kind = NYBLER_COMMAND_RESOLVE_QUERY_SET;
+  command.data.resolve_query_set.query_set = query_set;
+  command.data.resolve_query_set.first_query = first_query;
+  command.data.resolve_query_set.count = count;
+  command.data.resolve_query_set.destination = destination;
+  command.data.resolve_query_set.destination_offset = destination_offset;
   return nybler_encoder_append(encoder, &command);
 }
 

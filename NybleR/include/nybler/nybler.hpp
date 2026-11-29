@@ -39,6 +39,7 @@ using NyRenderPassDescriptorEx = NyblerRenderPassDescriptorEx;
 using NyRenderPipelineDescriptorEx = NyblerRenderPipelineDescriptorEx;
 using NyPipelineCacheDescriptor = NyblerPipelineCacheDescriptor;
 using NyDescriptorPoolDescriptor = NyblerDescriptorPoolDescriptor;
+using NyQuerySetDescriptor = NyblerQuerySetDescriptor;
 using NyTextRendererDescriptorEx = NyblerTextRendererDescriptorEx;
 using NyTextRendererStats = NyblerTextRendererStats;
 
@@ -96,6 +97,10 @@ enum class ShaderStage : std::uint32_t {
   Compute = NYBLER_SHADER_STAGE_COMPUTE,
 };
 
+enum class QueryType : std::uint32_t {
+  Timestamp = NYBLER_QUERY_TYPE_TIMESTAMP,
+};
+
 enum class Capability : std::uint32_t {
   TextureViews = NYBLER_CAPABILITY_TEXTURE_VIEWS,
   MipmapGeneration = NYBLER_CAPABILITY_MIPMAP_GENERATION,
@@ -106,6 +111,7 @@ enum class Capability : std::uint32_t {
   PipelineCache = NYBLER_CAPABILITY_PIPELINE_CACHE,
   DescriptorPooling = NYBLER_CAPABILITY_DESCRIPTOR_POOLING,
   PresentModeSelection = NYBLER_CAPABILITY_PRESENT_MODE_SELECTION,
+  TimestampQueries = NYBLER_CAPABILITY_TIMESTAMP_QUERIES,
 };
 
 enum class TextureViewDimension : std::uint32_t {
@@ -487,6 +493,16 @@ class Buffer : public detail::OwnedHandle<NyblerBuffer, nybler_buffer_release> {
   }
 };
 
+class QuerySet
+  : public detail::OwnedHandle<NyblerQuerySet, nybler_query_set_release> {
+ public:
+  using OwnedHandle::OwnedHandle;
+
+  [[nodiscard]] std::uint32_t count() const noexcept {
+    return nybler_query_set_get_count(handle_);
+  }
+};
+
 class Texture : public detail::OwnedHandle<NyblerTexture, nybler_texture_release> {
  public:
   using OwnedHandle::OwnedHandle;
@@ -560,6 +576,27 @@ class Device : public detail::BorrowedHandle<NyblerDevice> {
   [[nodiscard]] bool supports(Capability capability) const noexcept {
     return nybler_device_supports_capability(
       handle_, static_cast<NyblerCapability>(capability)) != 0;
+  }
+
+  NyblerResult timestamp_period(double &out_period) const {
+    return nybler_device_get_timestamp_period(handle_, &out_period);
+  }
+
+  [[nodiscard]] double timestamp_period() const {
+    double period = 0.0;
+    (void)timestamp_period(period);
+    return period;
+  }
+
+  NyblerResult create_query_set(
+    const NyQuerySetDescriptor &descriptor,
+    QuerySet &out_query_set
+  ) {
+    NyblerQuerySet *raw = nullptr;
+    const NyblerResult result =
+      nybler_device_create_query_set(handle_, &descriptor, &raw);
+    if (result == NYBLER_OK) out_query_set.reset(raw);
+    return result;
   }
 
   NyblerResult create_texture_ex(
@@ -934,6 +971,37 @@ class CommandEncoder
     return generate_mipmaps(texture.native_handle());
   }
 
+  NyblerResult write_timestamp(NyblerQuerySet *query_set, std::uint32_t index) {
+    return nybler_command_encoder_write_timestamp(handle_, query_set, index);
+  }
+
+  NyblerResult write_timestamp(const QuerySet &query_set, std::uint32_t index) {
+    return write_timestamp(query_set.native_handle(), index);
+  }
+
+  NyblerResult resolve_query_set(
+    NyblerQuerySet *query_set,
+    std::uint32_t first_query,
+    std::uint32_t count,
+    NyblerBuffer *destination,
+    std::uint64_t destination_offset
+  ) {
+    return nybler_command_encoder_resolve_query_set(
+      handle_, query_set, first_query, count, destination, destination_offset);
+  }
+
+  NyblerResult resolve_query_set(
+    const QuerySet &query_set,
+    std::uint32_t first_query,
+    std::uint32_t count,
+    const Buffer &destination,
+    std::uint64_t destination_offset
+  ) {
+    return resolve_query_set(
+      query_set.native_handle(), first_query, count,
+      destination.native_handle(), destination_offset);
+  }
+
   NyblerResult finish(CommandBuffer &out_commands) {
     NyblerCommandBuffer *raw = nullptr;
     const NyblerResult result = nybler_command_encoder_finish(handle_, &raw);
@@ -1177,6 +1245,19 @@ inline NyblerResult create_buffer(
   NyblerBuffer *raw = nullptr;
   const NyblerResult result = nybler_device_create_buffer(device, &descriptor, &raw);
   if (result == NYBLER_OK) *out_buffer = Buffer(raw);
+  return result;
+}
+
+inline NyblerResult create_query_set(
+  NyblerDevice *device,
+  const NyQuerySetDescriptor &descriptor,
+  QuerySet *out_query_set
+) {
+  if (!out_query_set) return NYBLER_ERROR_INVALID_ARGUMENT;
+  NyblerQuerySet *raw = nullptr;
+  const NyblerResult result =
+    nybler_device_create_query_set(device, &descriptor, &raw);
+  if (result == NYBLER_OK) *out_query_set = QuerySet(raw);
   return result;
 }
 

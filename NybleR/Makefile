@@ -144,6 +144,7 @@ COMPUTE_SMOKE_BIN := $(CURDIR)/$(BUILD)/compute-smoke$(if $(filter Windows_NT,$(
 VERTEX_ARENA_SMOKE_BIN := $(CURDIR)/$(BUILD)/vertex-arena-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 MESA_SMOKE_BIN := $(CURDIR)/$(BUILD)/mesa-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 PRESENT_SMOKE_BIN := $(CURDIR)/$(BUILD)/present-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
+TIMESTAMP_SMOKE_BIN := $(CURDIR)/$(BUILD)/timestamp-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 FRAME_LOOP_SMOKE_BIN := $(CURDIR)/$(BUILD)/frame-loop-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 PAINT_SMOKE_BIN := $(CURDIR)/$(BUILD)/paint-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
 TEXT_SMOKE_BIN := $(CURDIR)/$(BUILD)/text-smoke$(if $(filter Windows_NT,$(OS)),.exe,)
@@ -161,6 +162,7 @@ COMPUTE_SMOKE_OBJ := $(CURDIR)/$(BUILD)/compute-smoke.obj
 VERTEX_ARENA_SMOKE_OBJ := $(CURDIR)/$(BUILD)/vertex-arena-smoke.obj
 MESA_SMOKE_OBJ := $(CURDIR)/$(BUILD)/mesa-smoke.obj
 PRESENT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/present-smoke.obj
+TIMESTAMP_SMOKE_OBJ := $(CURDIR)/$(BUILD)/timestamp-smoke.obj
 FRAME_LOOP_SMOKE_OBJ := $(CURDIR)/$(BUILD)/frame-loop-smoke.obj
 PAINT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/paint-smoke.obj
 TEXT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/text-smoke.obj
@@ -192,6 +194,7 @@ COMPUTE_SMOKE_OBJ := $(CURDIR)/$(BUILD)/compute-smoke.o
 VERTEX_ARENA_SMOKE_OBJ := $(CURDIR)/$(BUILD)/vertex-arena-smoke.o
 MESA_SMOKE_OBJ := $(CURDIR)/$(BUILD)/mesa-smoke.o
 PRESENT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/present-smoke.o
+TIMESTAMP_SMOKE_OBJ := $(CURDIR)/$(BUILD)/timestamp-smoke.o
 FRAME_LOOP_SMOKE_OBJ := $(CURDIR)/$(BUILD)/frame-loop-smoke.o
 PAINT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/paint-smoke.o
 TEXT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/text-smoke.o
@@ -209,7 +212,7 @@ NYBLER_LINK_TINT = $(NYBLER_LINK_GROUP_START) $(NYBLER_TINT_LIBS) \
 NYBLER_LINK_TREX = $(NYBLER_LINK_GROUP_START) $(PREFIX)/lib/libtrex.a $(PREFIX)/lib/libfreetype.a $(PREFIX)/lib/libharfbuzz.a $(NYBLER_LINK_GROUP_END)
 endif
 
-.PHONY: all help deps lexbor tint glfw glslang mesa trex nybler version-smoke dom-smoke layout-smoke shader-smoke bind-group-smoke resources-smoke compute-smoke vertex-arena-smoke mesa-smoke present-smoke frame-loop-smoke paint-smoke text-smoke cpp-api-smoke offscreen-clear-example paint-rect-example examples check clean
+.PHONY: all help deps lexbor tint glfw glslang mesa trex nybler version-smoke dom-smoke layout-smoke shader-smoke bind-group-smoke resources-smoke compute-smoke vertex-arena-smoke mesa-smoke present-smoke timestamp-smoke frame-loop-smoke paint-smoke text-smoke cpp-api-smoke offscreen-clear-example paint-rect-example examples check clean
 
 all: deps nybler
 
@@ -466,6 +469,16 @@ present-smoke: nybler lexbor glfw
 		$(NYBLER_LIB) $(LEXBOR_LIB) $(NYBLER_LINK_TINT) $(NYBLER_LINK_TREX)
 	$(NYBLER_PATH_ENV) $(PRESENT_SMOKE_BIN)
 
+timestamp-smoke: nybler lexbor glfw
+	$(CMAKE) -E make_directory $(CURDIR)/$(BUILD)
+	$(NYBLER_CC) -std=c11 \
+		-I$(CURDIR)/include \
+		-c -o $(TIMESTAMP_SMOKE_OBJ) $(CURDIR)/tests/timestamp_smoke.c
+	$(NYBLER_CXX) $(NYBLER_CXX_LINK_FLAGS) \
+		-o $(TIMESTAMP_SMOKE_BIN) $(TIMESTAMP_SMOKE_OBJ) \
+		$(NYBLER_LIB) $(LEXBOR_LIB) $(NYBLER_LINK_TINT) $(NYBLER_LINK_TREX)
+	$(NYBLER_PATH_ENV) $(TIMESTAMP_SMOKE_BIN)
+
 frame-loop-smoke: nybler lexbor glfw
 	$(CMAKE) -E make_directory $(CURDIR)/$(BUILD)
 	$(NYBLER_CC) -std=c11 \
@@ -536,7 +549,7 @@ paint-rect-example: nybler lexbor trex
 
 examples: offscreen-clear-example paint-rect-example
 
-check: nybler dom-smoke layout-smoke shader-smoke bind-group-smoke resources-smoke compute-smoke vertex-arena-smoke mesa-smoke present-smoke frame-loop-smoke paint-smoke text-smoke cpp-api-smoke version-smoke examples
+check: nybler dom-smoke layout-smoke shader-smoke bind-group-smoke resources-smoke compute-smoke vertex-arena-smoke mesa-smoke present-smoke timestamp-smoke frame-loop-smoke paint-smoke text-smoke cpp-api-smoke version-smoke examples
 	@echo "NybleR C API version: $$($(CMAKE) -P $(CURDIR)/cmake/print-version.cmake 2>/dev/null || echo unversioned)"
 
 help:

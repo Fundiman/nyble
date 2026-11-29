@@ -29,6 +29,16 @@ NyblerResult nybler_backend_write_buffer(
 );
 void nybler_backend_destroy_buffer(NyblerBuffer *buffer);
 
+NyblerResult nybler_backend_get_timestamp_period(
+  const NyblerDevice *device,
+  double *out_period
+);
+NyblerResult nybler_backend_create_query_set(
+  NyblerDevice *device,
+  NyblerQuerySet *query_set
+);
+void nybler_backend_destroy_query_set(NyblerQuerySet *query_set);
+
 NyblerResult nybler_backend_create_texture(
   NyblerDevice *device,
   NyblerTexture *texture
