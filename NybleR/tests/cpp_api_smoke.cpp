@@ -13,6 +13,34 @@ int check(bool condition, const char *message) {
   return 0;
 }
 
+/* Compile-only coverage for the additive frame-pacing wrapper. */
+[[maybe_unused]] void frame_pacing_wrapper_syntax(
+  nybler::Surface &surface,
+  nybler::Surface *out_surface
+) {
+  static_assert(
+    nybler::flags(nybler::PresentMode::Mailbox) == NYBLER_PRESENT_MODE_MAILBOX,
+    "typed present modes must match C mask values"
+  );
+  static_assert(
+    nybler::flags(nybler::Capability::PresentModeSelection) ==
+      NYBLER_CAPABILITY_PRESENT_MODE_SELECTION,
+    "typed presentation capability must match C mask"
+  );
+
+  nybler::NySurfaceDescriptorEx descriptor{};
+  descriptor.version = 1;
+  descriptor.base.width = 64;
+  descriptor.base.height = 64;
+  descriptor.present_mode =
+    static_cast<NyblerPresentMode>(nybler::PresentMode::Fifo);
+  (void)nybler::create_surface_ex(nullptr, descriptor, out_surface);
+  (void)surface.supported_present_modes();
+  (void)surface.supports_present_mode(nybler::PresentMode::Mailbox);
+  (void)surface.present_mode();
+  (void)surface.set_present_mode(nybler::PresentMode::Fifo);
+}
+
 /* Compile-only coverage for the additive frame-loop wrapper. */
 [[maybe_unused]] void frame_loop_wrapper_syntax(nybler::Surface &surface) {
   nybler::NyFrameLoopOptions options{};

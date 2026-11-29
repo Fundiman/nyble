@@ -11,7 +11,13 @@ static int check(int condition, const char *message) {
 
 int main(void) {
   NyblerInitOptions options = {1, NYBLER_BACKEND_AUTO, 0, NULL};
-  NyblerSurfaceDescriptor surface_descriptor = {64, 64, "NybleR present smoke"};
+  NyblerSurfaceDescriptorEx surface_descriptor_ex = {
+    1, 0, {64, 64, "NybleR present smoke"}, NYBLER_PRESENT_MODE_FIFO
+  };
+  NyblerSurfaceDescriptorEx invalid_descriptor = {
+    2, 0, {64, 64, "NybleR present smoke"}, NYBLER_PRESENT_MODE_FIFO
+  };
+  NyblerSurface *invalid_surface = (NyblerSurface *)0x1;
   NyblerBufferDescriptor readback_descriptor = {
     256, NYBLER_BUFFER_USAGE_COPY_DST | NYBLER_BUFFER_USAGE_MAP_READ,
     NULL, "present readback"
@@ -50,7 +56,14 @@ int main(void) {
     return 0;
   }
 
-  result = nybler_device_create_surface(device, &surface_descriptor, &surface);
+  ok &= check(
+    nybler_device_create_surface_ex(device, &invalid_descriptor, &invalid_surface) ==
+        NYBLER_ERROR_INVALID_ARGUMENT &&
+      invalid_surface == NULL,
+    "invalid surface descriptor rejected"
+  );
+  result = nybler_device_create_surface_ex(
+    device, &surface_descriptor_ex, &surface);
   if (result == NYBLER_ERROR_BACKEND_UNAVAILABLE ||
       result == NYBLER_ERROR_UNSUPPORTED) {
     printf("present smoke: skipped (no windowed backend available)\n");
@@ -69,6 +82,36 @@ int main(void) {
   }
 
   printf("present smoke: backend %d\n", (int)nybler_surface_backend(surface));
+  ok &= check(
+    (nybler_surface_get_supported_present_modes(surface) &
+     NYBLER_PRESENT_MODE_FIFO) != 0,
+    "FIFO present mode supported"
+  );
+  ok &= check(
+    nybler_surface_get_present_mode(surface) == NYBLER_PRESENT_MODE_FIFO,
+    "FIFO is the initial mode"
+  );
+  if (nybler_surface_get_supported_present_modes(surface) &
+      NYBLER_PRESENT_MODE_MAILBOX) {
+    ok &= check(
+      nybler_surface_set_present_mode(surface, NYBLER_PRESENT_MODE_MAILBOX) ==
+          NYBLER_OK &&
+        nybler_surface_get_present_mode(surface) == NYBLER_PRESENT_MODE_MAILBOX,
+      "select mailbox present mode"
+    );
+    ok &= check(
+      nybler_surface_set_present_mode(surface, NYBLER_PRESENT_MODE_FIFO) ==
+          NYBLER_OK &&
+        nybler_surface_get_present_mode(surface) == NYBLER_PRESENT_MODE_FIFO,
+      "restore FIFO present mode"
+    );
+  } else {
+    ok &= check(
+      nybler_surface_set_present_mode(surface, NYBLER_PRESENT_MODE_MAILBOX) ==
+        NYBLER_ERROR_UNSUPPORTED,
+      "unsupported present mode rejected"
+    );
+  }
   texture = nybler_surface_current_texture(surface);
   ok &= check(texture != NULL, "surface current texture");
   ok &= check(

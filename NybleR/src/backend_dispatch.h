@@ -114,6 +114,16 @@ NyblerResult nybler_backend_surface_resize(
   uint32_t width,
   uint32_t height
 );
+uint32_t nybler_backend_surface_supported_present_modes(
+  const NyblerSurface *surface
+);
+NyblerPresentMode nybler_backend_surface_get_present_mode(
+  const NyblerSurface *surface
+);
+NyblerResult nybler_backend_surface_set_present_mode(
+  NyblerSurface *surface,
+  NyblerPresentMode mode
+);
 
 /* Runtime capability probes used by AUTO selection. */
 int nybler_backend_vulkan_available(void);

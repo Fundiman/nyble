@@ -26,6 +26,7 @@ using NyPictureItem = NyblerDisplayItem;
 using NyEvent = NyblerEvent;
 using NyFrameInfo = NyblerFrameInfo;
 using NyFrameLoopOptions = NyblerFrameLoopOptions;
+using NySurfaceDescriptorEx = NyblerSurfaceDescriptorEx;
 using NyTextureViewDescriptor = NyblerTextureViewDescriptor;
 using NyTextureDescriptorEx = NyblerTextureDescriptorEx;
 using NyBindGroupEntryEx = NyblerBindGroupEntryEx;
@@ -104,6 +105,7 @@ enum class Capability : std::uint32_t {
   ComparisonSamplers = NYBLER_CAPABILITY_COMPARISON_SAMPLERS,
   PipelineCache = NYBLER_CAPABILITY_PIPELINE_CACHE,
   DescriptorPooling = NYBLER_CAPABILITY_DESCRIPTOR_POOLING,
+  PresentModeSelection = NYBLER_CAPABILITY_PRESENT_MODE_SELECTION,
 };
 
 enum class TextureViewDimension : std::uint32_t {
@@ -188,6 +190,14 @@ enum class FrameLoopFlag : std::uint32_t {
   Present = NYBLER_FRAME_LOOP_FLAG_PRESENT,
 };
 
+/* Present modes are single-bit values and the same type forms support masks. */
+enum class PresentMode : std::uint32_t {
+  Fifo = NYBLER_PRESENT_MODE_FIFO,
+  FifoRelaxed = NYBLER_PRESENT_MODE_FIFO_RELAXED,
+  Immediate = NYBLER_PRESENT_MODE_IMMEDIATE,
+  Mailbox = NYBLER_PRESENT_MODE_MAILBOX,
+};
+
 enum class TextRendererFlag : std::uint32_t {
   None = NYBLER_TEXT_RENDERER_FLAG_NONE,
   IncludeAscii = NYBLER_TEXT_RENDERER_FLAG_INCLUDE_ASCII,
@@ -213,6 +223,8 @@ template <>
 struct is_flag_enum<Capability> : std::true_type {};
 template <>
 struct is_flag_enum<FrameLoopFlag> : std::true_type {};
+template <>
+struct is_flag_enum<PresentMode> : std::true_type {};
 template <>
 struct is_flag_enum<TextRendererFlag> : std::true_type {};
 
@@ -639,6 +651,23 @@ class Surface : public detail::OwnedHandle<NyblerSurface, nybler_surface_release
 
   NyblerResult present() { return nybler_surface_present(handle_); }
   void poll_events() { nybler_surface_poll_events(handle_); }
+
+  NyblerResult set_present_mode(PresentMode mode) {
+    return nybler_surface_set_present_mode(
+      handle_, static_cast<NyblerPresentMode>(mode));
+  }
+
+  [[nodiscard]] PresentMode present_mode() const noexcept {
+    return static_cast<PresentMode>(nybler_surface_get_present_mode(handle_));
+  }
+
+  [[nodiscard]] std::uint32_t supported_present_modes() const noexcept {
+    return nybler_surface_get_supported_present_modes(handle_);
+  }
+
+  [[nodiscard]] bool supports_present_mode(PresentMode mode) const noexcept {
+    return (supported_present_modes() & flags(mode)) != 0;
+  }
   [[nodiscard]] bool should_close() const noexcept {
     return nybler_surface_should_close(handle_) != 0;
   }
@@ -1185,6 +1214,19 @@ inline NyblerResult create_surface(
   NyblerSurface *raw = nullptr;
   const NyblerResult result =
     nybler_device_create_surface(device, &descriptor, &raw);
+  if (result == NYBLER_OK) *out_surface = Surface(raw);
+  return result;
+}
+
+inline NyblerResult create_surface_ex(
+  NyblerDevice *device,
+  const NySurfaceDescriptorEx &descriptor,
+  Surface *out_surface
+) {
+  if (!out_surface) return NYBLER_ERROR_INVALID_ARGUMENT;
+  NyblerSurface *raw = nullptr;
+  const NyblerResult result =
+    nybler_device_create_surface_ex(device, &descriptor, &raw);
   if (result == NYBLER_OK) *out_surface = Surface(raw);
   return result;
 }

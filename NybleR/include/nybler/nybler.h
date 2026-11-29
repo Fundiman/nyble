@@ -104,7 +104,10 @@ typedef enum NyblerCapability {
   NYBLER_CAPABILITY_TEXTURE_ARRAYS = 0x0010,
   NYBLER_CAPABILITY_COMPARISON_SAMPLERS = 0x0020,
   NYBLER_CAPABILITY_PIPELINE_CACHE = 0x0040,
-  NYBLER_CAPABILITY_DESCRIPTOR_POOLING = 0x0080
+  NYBLER_CAPABILITY_DESCRIPTOR_POOLING = 0x0080,
+  /* The backend can select presentation modes other than the FIFO default.
+   * Query the actual modes per surface; FIFO is always available. */
+  NYBLER_CAPABILITY_PRESENT_MODE_SELECTION = 0x0100
 } NyblerCapability;
 
 typedef enum NyblerTextureFormat {
@@ -627,6 +630,27 @@ typedef struct NyblerSurfaceDescriptor {
   uint32_t height;
   const char *title;
 } NyblerSurfaceDescriptor;
+
+/* Presentation modes use one bit each so the same values form a supported-mode
+ * mask. FIFO is the default and is always available; the other modes require
+ * backend and surface support. `target_fps` in NyblerFrameLoopOptions remains
+ * the CPU-side frame cap and composes with these modes. */
+typedef enum NyblerPresentMode {
+  NYBLER_PRESENT_MODE_FIFO = 0x0001,
+  NYBLER_PRESENT_MODE_FIFO_RELAXED = 0x0002,
+  NYBLER_PRESENT_MODE_IMMEDIATE = 0x0004,
+  NYBLER_PRESENT_MODE_MAILBOX = 0x0008
+} NyblerPresentMode;
+
+/* Additive surface creation. `version` must be 1 and `flags` must be zero.
+ * `present_mode` must be exactly one NyblerPresentMode bit; requesting an
+ * unsupported mode fails instead of silently using the FIFO default. */
+typedef struct NyblerSurfaceDescriptorEx {
+  uint32_t version;
+  uint32_t flags;
+  NyblerSurfaceDescriptor base;
+  NyblerPresentMode present_mode;
+} NyblerSurfaceDescriptorEx;
 
 /* Window events and frame pacing. These types deliberately contain no GLFW or
  * other platform types; input codes use browser-like NybleR values. */
@@ -1227,7 +1251,25 @@ NYBLER_API NyblerResult nybler_device_create_surface(
   const NyblerSurfaceDescriptor *descriptor,
   NyblerSurface **out_surface
 );
+NYBLER_API NyblerResult nybler_device_create_surface_ex(
+  NyblerDevice *device,
+  const NyblerSurfaceDescriptorEx *descriptor,
+  NyblerSurface **out_surface
+);
 NYBLER_API NyblerBackend nybler_surface_backend(const NyblerSurface *surface);
+/* Present-mode control is capability-gated. set_present_mode() recreates the
+ * backend swapchain when needed and returns NYBLER_ERROR_UNSUPPORTED unless the
+ * mode appears in the surface's supported mask. */
+NYBLER_API NyblerResult nybler_surface_set_present_mode(
+  NyblerSurface *surface,
+  NyblerPresentMode mode
+);
+NYBLER_API NyblerPresentMode nybler_surface_get_present_mode(
+  const NyblerSurface *surface
+);
+NYBLER_API uint32_t nybler_surface_get_supported_present_modes(
+  const NyblerSurface *surface
+);
 NYBLER_API NyblerTexture *nybler_surface_current_texture(NyblerSurface *surface);
 NYBLER_API NyblerResult nybler_surface_present(NyblerSurface *surface);
 /* Optional CPU-side damage tracking. Rects are in surface pixels and are

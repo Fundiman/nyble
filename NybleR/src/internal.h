@@ -333,6 +333,10 @@ struct NyblerSurface {
   NyblerRect *dirty_rects;
   size_t dirty_rect_count;
   size_t dirty_rect_capacity;
+  /* Frame pacing state. FIFO is the default for the original create path. */
+  NyblerPresentMode requested_present_mode;
+  NyblerPresentMode present_mode;
+  uint32_t supported_present_modes;
 };
 
 #ifdef __cplusplus

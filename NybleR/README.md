@@ -88,7 +88,7 @@ Targets:
 - `compute-smoke` — buffer-to-buffer copies, compute pass encoding, compute layout validation, and software capability rejection smoke test
 - `vertex-arena-smoke` — retained vertex staging: reuse, geometric growth, capacity limits, deterministic stats, and descriptor validation
 - `mesa-smoke` — local Mesa clear, triangle draw, texture-to-buffer copy, and pixel readback smoke test
-- `present-smoke` — windowed surface clear, readback, and present; skips cleanly when no windowed backend is available
+- `present-smoke` — windowed surface clear, readback, present, and present-mode selection; skips cleanly when no windowed backend is available
 - `frame-loop-smoke` — additive surface loop, frame pacing metadata, callback stop, and close-request smoke test
 - `paint-smoke` — DOM → layout → display list → colored quads → GPU readback smoke test
 - `text-smoke` — DOM → layout → display list → Trex glyph atlas → GPU readback smoke test
@@ -147,6 +147,18 @@ frame timing and optional event polling and presenting; the frame callback
 returns `NYBLER_FRAME_STOP` to exit, and `nybler_surface_set_should_close()`
 requests a normal close from the application side. All event values are NybleR
 enums; no GLFW type crosses the installed headers.
+
+Frame pacing is additive too. `nybler_device_create_surface_ex()` selects a
+`NyblerPresentMode` from a versioned descriptor; omitting it keeps the original
+FIFO default. `nybler_surface_get_supported_present_modes()` returns a bit mask,
+and `nybler_surface_set_present_mode()` rejects modes the surface does not
+support instead of silently substituting FIFO. Vulkan maps FIFO, FIFO relaxed,
+immediate, and mailbox to the matching `VkPresentModeKHR` values and recreates
+the swapchain when the mode changes. Mesa, Metal, and software surfaces report
+FIFO only. `target_fps` in `nybler_surface_run_loop()` remains the CPU-side cap
+and composes with the presentation mode. C++ callers use `create_surface_ex()`,
+`Surface::present_mode()`, `Surface::supported_present_modes()`, and
+`Surface::set_present_mode()`.
 
 Windows are created through a private GLFW 3.5.1 runtime bridge. GLFW, Vulkan,
 Metal, Mesa, and all backend headers stay inside `NybleR/src`; no GLFW types or

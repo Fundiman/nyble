@@ -70,6 +70,12 @@ NyblerResult nybler_vulkan_execute(NyblerDevice *device, size_t command_count, N
 NyblerResult nybler_vulkan_surface_current_texture(NyblerSurface *surface, NyblerTexture **out_texture);
 NyblerResult nybler_vulkan_surface_present(NyblerSurface *surface);
 NyblerResult nybler_vulkan_surface_resize(NyblerSurface *surface, uint32_t width, uint32_t height);
+uint32_t nybler_vulkan_surface_supported_present_modes(const NyblerSurface *surface);
+NyblerPresentMode nybler_vulkan_surface_get_present_mode(const NyblerSurface *surface);
+NyblerResult nybler_vulkan_surface_set_present_mode(
+  NyblerSurface *surface,
+  NyblerPresentMode mode
+);
 
 #ifdef __cplusplus
 }

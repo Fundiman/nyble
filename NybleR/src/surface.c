@@ -101,9 +101,17 @@ static void nybler_surface_reset_backend(NyblerDevice *device) {
     : NYBLER_BACKEND_AUTO;
 }
 
-NyblerResult nybler_device_create_surface(
+static int nybler_surface_valid_present_mode(NyblerPresentMode mode) {
+  return mode == NYBLER_PRESENT_MODE_FIFO ||
+         mode == NYBLER_PRESENT_MODE_FIFO_RELAXED ||
+         mode == NYBLER_PRESENT_MODE_IMMEDIATE ||
+         mode == NYBLER_PRESENT_MODE_MAILBOX;
+}
+
+static NyblerResult nybler_device_create_surface_internal(
   NyblerDevice *device,
   const NyblerSurfaceDescriptor *descriptor,
+  NyblerPresentMode requested_mode,
   NyblerSurface **out_surface
 ) {
   NyblerSurface *surface;
@@ -113,9 +121,6 @@ NyblerResult nybler_device_create_surface(
   NyblerResult result;
   int allow_fallback;
 
-  if (!device || !descriptor || !out_surface) {
-    return NYBLER_ERROR_INVALID_ARGUMENT;
-  }
   *out_surface = NULL;
   if (descriptor->width == 0 || descriptor->height == 0) {
     return NYBLER_ERROR_INVALID_ARGUMENT;
@@ -140,6 +145,8 @@ NyblerResult nybler_device_create_surface(
   surface->height = descriptor->height;
   surface->content_width = descriptor->width;
   surface->content_height = descriptor->height;
+  surface->requested_present_mode = requested_mode;
+  surface->present_mode = NYBLER_PRESENT_MODE_FIFO;
 
 again:
   device->backend = selected;
@@ -154,6 +161,13 @@ again:
     goto fallback;
   }
   surface->backend = device->backend;
+  surface->supported_present_modes =
+    nybler_backend_surface_supported_present_modes(surface);
+  surface->present_mode = nybler_backend_surface_get_present_mode(surface);
+  if (!(surface->supported_present_modes & (uint32_t)requested_mode)) {
+    result = NYBLER_ERROR_UNSUPPORTED;
+    goto fail;
+  }
   result = nybler_backend_surface_current_texture(surface, &surface->current_texture);
   if (result != NYBLER_OK) goto fail;
 
@@ -179,6 +193,35 @@ fail:
   return result;
 }
 
+NyblerResult nybler_device_create_surface(
+  NyblerDevice *device,
+  const NyblerSurfaceDescriptor *descriptor,
+  NyblerSurface **out_surface
+) {
+  if (!device || !descriptor || !out_surface) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  return nybler_device_create_surface_internal(
+    device, descriptor, NYBLER_PRESENT_MODE_FIFO, out_surface);
+}
+
+NyblerResult nybler_device_create_surface_ex(
+  NyblerDevice *device,
+  const NyblerSurfaceDescriptorEx *descriptor,
+  NyblerSurface **out_surface
+) {
+  if (!device || !descriptor || !out_surface) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  *out_surface = NULL;
+  if (descriptor->version != 1 || descriptor->flags != 0 ||
+      !nybler_surface_valid_present_mode(descriptor->present_mode)) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  return nybler_device_create_surface_internal(
+    device, &descriptor->base, descriptor->present_mode, out_surface);
+}
+
 NyblerBackend nybler_surface_backend(const NyblerSurface *surface) {
   return surface ? surface->backend : NYBLER_BACKEND_AUTO;
 }
@@ -190,6 +233,68 @@ NyblerTexture *nybler_surface_current_texture(NyblerSurface *surface) {
 NyblerResult nybler_surface_present(NyblerSurface *surface) {
   if (!surface) return NYBLER_ERROR_INVALID_ARGUMENT;
   return nybler_backend_surface_present(surface);
+}
+
+NyblerResult nybler_surface_set_present_mode(
+  NyblerSurface *surface,
+  NyblerPresentMode mode
+) {
+  NyblerPresentMode old_requested;
+  NyblerPresentMode old_effective;
+  NyblerResult result;
+
+  if (!surface || !nybler_surface_valid_present_mode(mode)) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (!(surface->supported_present_modes & (uint32_t)mode)) {
+    return NYBLER_ERROR_UNSUPPORTED;
+  }
+  if (mode == surface->present_mode &&
+      mode == surface->requested_present_mode &&
+      surface->current_texture) {
+    return NYBLER_OK;
+  }
+
+  old_requested = surface->requested_present_mode;
+  old_effective = surface->present_mode;
+  if (surface->current_texture) {
+    nybler_texture_release(surface->current_texture);
+    surface->current_texture = NULL;
+  }
+  surface->requested_present_mode = mode;
+  result = nybler_backend_surface_set_present_mode(surface, mode);
+  if (result == NYBLER_OK) {
+    surface->supported_present_modes =
+      nybler_backend_surface_supported_present_modes(surface);
+    surface->present_mode = nybler_backend_surface_get_present_mode(surface);
+    result = nybler_backend_surface_current_texture(
+      surface, &surface->current_texture);
+  }
+  if (result != NYBLER_OK) {
+    surface->requested_present_mode = old_requested;
+    if (nybler_backend_surface_set_present_mode(
+          surface, old_requested) == NYBLER_OK) {
+      surface->supported_present_modes =
+        nybler_backend_surface_supported_present_modes(surface);
+      surface->present_mode = nybler_backend_surface_get_present_mode(surface);
+      (void)nybler_backend_surface_current_texture(
+        surface, &surface->current_texture);
+    } else {
+      surface->present_mode = old_effective;
+    }
+  }
+  return result;
+}
+
+NyblerPresentMode nybler_surface_get_present_mode(const NyblerSurface *surface) {
+  return surface ? surface->present_mode : NYBLER_PRESENT_MODE_FIFO;
+}
+
+uint32_t nybler_surface_get_supported_present_modes(
+  const NyblerSurface *surface
+) {
+  return surface ? surface->supported_present_modes
+                 : (uint32_t)NYBLER_PRESENT_MODE_FIFO;
 }
 
 NyblerResult nybler_surface_add_dirty_rect(

@@ -324,7 +324,8 @@ uint32_t nybler_backend_get_capabilities(const NyblerDevice *device) {
            NYBLER_CAPABILITY_TEXTURE_ARRAYS |
            NYBLER_CAPABILITY_COMPARISON_SAMPLERS |
            NYBLER_CAPABILITY_PIPELINE_CACHE |
-           NYBLER_CAPABILITY_DESCRIPTOR_POOLING;
+           NYBLER_CAPABILITY_DESCRIPTOR_POOLING |
+           NYBLER_CAPABILITY_PRESENT_MODE_SELECTION;
   case NYBLER_BACKEND_METAL:
     /* Metal has views, mipmaps, arrays and comparison samplers today. The
      * advanced render-pass/pool APIs are Vulkan-only until the Metal encoder
@@ -896,6 +897,43 @@ NyblerResult nybler_backend_surface_resize(
   surface->width = width;
   surface->height = height;
   return NYBLER_OK;
+}
+
+uint32_t nybler_backend_surface_supported_present_modes(
+  const NyblerSurface *surface
+) {
+  if (!surface) return NYBLER_PRESENT_MODE_FIFO;
+  if (nybler_dispatch_is_vulkan(surface->backend)) {
+    return nybler_vulkan_surface_supported_present_modes(surface);
+  }
+  /* Mesa EGL, Metal, software, and NULL surfaces use the FIFO default. */
+  return NYBLER_PRESENT_MODE_FIFO;
+}
+
+NyblerPresentMode nybler_backend_surface_get_present_mode(
+  const NyblerSurface *surface
+) {
+  if (!surface) return NYBLER_PRESENT_MODE_FIFO;
+  if (nybler_dispatch_is_vulkan(surface->backend)) {
+    return nybler_vulkan_surface_get_present_mode(surface);
+  }
+  return surface->present_mode;
+}
+
+NyblerResult nybler_backend_surface_set_present_mode(
+  NyblerSurface *surface,
+  NyblerPresentMode mode
+) {
+  if (!surface) return NYBLER_ERROR_INVALID_ARGUMENT;
+  if (nybler_dispatch_is_vulkan(surface->backend)) {
+    return nybler_vulkan_surface_set_present_mode(surface, mode);
+  }
+  /* Other backends present on the display cadence only. */
+  if (mode == NYBLER_PRESENT_MODE_FIFO) {
+    surface->present_mode = mode;
+    return NYBLER_OK;
+  }
+  return NYBLER_ERROR_UNSUPPORTED;
 }
 
 int nybler_backend_vulkan_available(void) {

@@ -130,6 +130,8 @@ struct NyblerVulkanContext {
   NyblerVulkanSwapchain swapchain;
   VkPhysicalDeviceMemoryProperties memory_properties;
   int has_swapchain;
+  NyblerPresentMode requested_present_mode;
+  NyblerPresentMode present_mode;
 };
 
 static VkInstance g_loader_instance = VK_NULL_HANDLE;
@@ -608,6 +610,26 @@ static void nybler_vk_transition_image(
     cmd, image, old_layout, new_layout, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
 }
 
+static VkPresentModeKHR nybler_vk_present_mode(NyblerPresentMode mode) {
+  switch (mode) {
+  case NYBLER_PRESENT_MODE_FIFO_RELAXED: return VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+  case NYBLER_PRESENT_MODE_IMMEDIATE: return VK_PRESENT_MODE_IMMEDIATE_KHR;
+  case NYBLER_PRESENT_MODE_MAILBOX: return VK_PRESENT_MODE_MAILBOX_KHR;
+  case NYBLER_PRESENT_MODE_FIFO:
+  default: return VK_PRESENT_MODE_FIFO_KHR;
+  }
+}
+
+static NyblerPresentMode nybler_vk_public_present_mode(VkPresentModeKHR mode) {
+  switch (mode) {
+  case VK_PRESENT_MODE_FIFO_RELAXED_KHR: return NYBLER_PRESENT_MODE_FIFO_RELAXED;
+  case VK_PRESENT_MODE_IMMEDIATE_KHR: return NYBLER_PRESENT_MODE_IMMEDIATE;
+  case VK_PRESENT_MODE_MAILBOX_KHR: return NYBLER_PRESENT_MODE_MAILBOX;
+  case VK_PRESENT_MODE_FIFO_KHR:
+  default: return NYBLER_PRESENT_MODE_FIFO;
+  }
+}
+
 static void nybler_vk_destroy_swapchain(NyblerVulkanContext *context) {
   uint32_t i;
   if (!context) return;
@@ -638,7 +660,12 @@ static void nybler_vk_destroy_swapchain(NyblerVulkanContext *context) {
   context->has_swapchain = 0;
 }
 
-static NyblerResult nybler_vk_create_swapchain(NyblerVulkanContext *context, uint32_t width, uint32_t height) {
+static NyblerResult nybler_vk_create_swapchain(
+  NyblerVulkanContext *context,
+  uint32_t width,
+  uint32_t height,
+  VkSwapchainKHR old_swapchain
+) {
   VkSurfaceCapabilitiesKHR caps;
   VkSurfaceFormatKHR *formats = NULL;
   VkPresentModeKHR *modes = NULL;
@@ -647,6 +674,8 @@ static NyblerResult nybler_vk_create_swapchain(NyblerVulkanContext *context, uin
   uint32_t i;
   VkSurfaceFormatKHR chosen_format;
   VkPresentModeKHR chosen_mode = VK_PRESENT_MODE_FIFO_KHR;
+  VkPresentModeKHR requested_mode = nybler_vk_present_mode(
+    context ? context->requested_present_mode : NYBLER_PRESENT_MODE_FIFO);
   VkExtent2D extent;
   uint32_t image_count;
   VkSwapchainCreateInfoKHR create_info;
@@ -688,13 +717,11 @@ static NyblerResult nybler_vk_create_swapchain(NyblerVulkanContext *context, uin
     modes = (VkPresentModeKHR *)malloc(sizeof(VkPresentModeKHR) * mode_count);
     if (modes) {
       if (vkGetPhysicalDeviceSurfacePresentModesKHR(context->physical_device, context->surface, &mode_count, modes) == VK_SUCCESS) {
-        chosen_mode = VK_PRESENT_MODE_FIFO_KHR;
         for (i = 0; i < mode_count; ++i) {
-          if (modes[i] == VK_PRESENT_MODE_FIFO_KHR) { chosen_mode = VK_PRESENT_MODE_FIFO_KHR; break; }
-        }
-        /* FIFO is always supported; prefer it. If not found, keep FIFO anyway. */
-        for (i = 0; i < mode_count; ++i) {
-          if (modes[i] == VK_PRESENT_MODE_IMMEDIATE_KHR) { /* fallback candidate */ }
+          if (modes[i] == requested_mode) {
+            chosen_mode = requested_mode;
+            break;
+          }
         }
       }
       free(modes);
@@ -743,7 +770,7 @@ static NyblerResult nybler_vk_create_swapchain(NyblerVulkanContext *context, uin
     create_info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     create_info.presentMode = chosen_mode;
     create_info.clipped = VK_TRUE;
-    create_info.oldSwapchain = context->swapchain.swapchain;
+    create_info.oldSwapchain = old_swapchain;
 
     vr = vkCreateSwapchainKHR(context->device, &create_info, NULL, &context->swapchain.swapchain);
   }
@@ -797,12 +824,16 @@ static NyblerResult nybler_vk_create_swapchain(NyblerVulkanContext *context, uin
   vr = vkAcquireNextImageKHR(
     context->device, context->swapchain.swapchain, UINT64_MAX,
     context->image_available, VK_NULL_HANDLE, &context->swapchain.current_image);
+  /* Only publish the effective mode once the swapchain is usable. Error paths
+   * must leave the previous mode intact so callers can roll back. */
   if (vr == VK_SUCCESS || vr == VK_SUBOPTIMAL_KHR) {
     context->swapchain.image_acquired = 1;
+    context->present_mode = nybler_vk_public_present_mode(chosen_mode);
     return NYBLER_OK;
   }
   if (vr == VK_ERROR_OUT_OF_DATE_KHR) {
     context->swapchain.image_acquired = 0;
+    context->present_mode = nybler_vk_public_present_mode(chosen_mode);
     return NYBLER_OK;
   }
   return nybler_vk_result(vr);
@@ -1125,7 +1156,11 @@ NyblerResult nybler_vulkan_init(NyblerDevice *device, NyblerSurface *surface, Ny
   }
 
   if (context->surface) {
-    result = nybler_vk_create_swapchain(context, surface ? surface->width : 1, surface ? surface->height : 1);
+    context->requested_present_mode = surface && surface->requested_present_mode
+      ? surface->requested_present_mode : NYBLER_PRESENT_MODE_FIFO;
+    result = nybler_vk_create_swapchain(
+      context, surface ? surface->width : 1, surface ? surface->height : 1,
+      VK_NULL_HANDLE);
     if (result != NYBLER_OK) {
       nybler_vk_destroy_context(context);
       return result;
@@ -3191,10 +3226,15 @@ NyblerResult nybler_vulkan_surface_present(NyblerSurface *surface) {
   return NYBLER_OK;
 }
 
-NyblerResult nybler_vulkan_surface_resize(NyblerSurface *surface, uint32_t width, uint32_t height) {
+static NyblerResult nybler_vk_recreate_swapchain(
+  NyblerSurface *surface,
+  uint32_t width,
+  uint32_t height
+) {
   NyblerVulkanContext *context;
-  NyblerResult result;
   VkSwapchainKHR old_swapchain;
+  NyblerResult result;
+  uint32_t i;
 
   if (!surface) return NYBLER_ERROR_INVALID_ARGUMENT;
   context = (NyblerVulkanContext *)surface->backend_context;
@@ -3203,37 +3243,108 @@ NyblerResult nybler_vulkan_surface_resize(NyblerSurface *surface, uint32_t width
   vkDeviceWaitIdle(context->device);
   old_swapchain = context->swapchain.swapchain;
 
-  /* Destroy old views/framebuffers but keep old swapchain handle for recreate. */
+  /* Destroy old views/framebuffers but keep the old swapchain handle for
+   * vkCreateSwapchainKHR's oldSwapchain argument. */
   if (context->swapchain.views) {
-    uint32_t i;
     for (i = 0; i < context->swapchain.image_count; ++i) {
-      if (context->swapchain.views[i]) vkDestroyImageView(context->device, context->swapchain.views[i], NULL);
+      if (context->swapchain.views[i]) {
+        vkDestroyImageView(context->device, context->swapchain.views[i], NULL);
+      }
     }
     free(context->swapchain.views);
     context->swapchain.views = NULL;
   }
   if (context->swapchain.framebuffers) {
-    uint32_t i;
     for (i = 0; i < context->swapchain.image_count; ++i) {
-      if (context->swapchain.framebuffers[i]) vkDestroyFramebuffer(context->device, context->swapchain.framebuffers[i], NULL);
+      if (context->swapchain.framebuffers[i]) {
+        vkDestroyFramebuffer(context->device, context->swapchain.framebuffers[i], NULL);
+      }
     }
     free(context->swapchain.framebuffers);
     context->swapchain.framebuffers = NULL;
   }
   free(context->swapchain.images);
-  context->swapchain.images = NULL;
-  context->swapchain.image_count = 0;
-  context->swapchain.image_acquired = 0;
+  memset(&context->swapchain, 0, sizeof(context->swapchain));
   context->has_swapchain = 0;
-  /* swapchain handle kept in context->swapchain.swapchain for oldSwapchain */
 
-  result = nybler_vk_create_swapchain(context, width, height);
-  if (old_swapchain && old_swapchain != context->swapchain.swapchain) {
+  result = nybler_vk_create_swapchain(context, width, height, old_swapchain);
+  if (old_swapchain) {
     vkDestroySwapchainKHR(context->device, old_swapchain, NULL);
   }
-  if (result != NYBLER_OK) return result;
+  if (result != NYBLER_OK) {
+    nybler_vk_destroy_swapchain(context);
+    return result;
+  }
 
   surface->width = context->swapchain.extent.width;
   surface->height = context->swapchain.extent.height;
   return NYBLER_OK;
+}
+
+NyblerResult nybler_vulkan_surface_resize(NyblerSurface *surface, uint32_t width, uint32_t height) {
+  if (!surface || width == 0 || height == 0) return NYBLER_ERROR_INVALID_ARGUMENT;
+  return nybler_vk_recreate_swapchain(surface, width, height);
+}
+
+uint32_t nybler_vulkan_surface_supported_present_modes(const NyblerSurface *surface) {
+  NyblerVulkanContext *context;
+  VkPresentModeKHR *modes = NULL;
+  uint32_t mode_count = 0;
+  uint32_t mask = NYBLER_PRESENT_MODE_FIFO;
+  uint32_t i;
+
+  if (!surface) return mask;
+  context = (NyblerVulkanContext *)surface->backend_context;
+  if (!context || !context->surface) return mask;
+  if (vkGetPhysicalDeviceSurfacePresentModesKHR(
+        context->physical_device, context->surface, &mode_count, NULL) != VK_SUCCESS ||
+      mode_count == 0) {
+    return mask;
+  }
+  modes = (VkPresentModeKHR *)malloc(sizeof(VkPresentModeKHR) * mode_count);
+  if (!modes) return mask;
+  if (vkGetPhysicalDeviceSurfacePresentModesKHR(
+        context->physical_device, context->surface, &mode_count, modes) == VK_SUCCESS) {
+    for (i = 0; i < mode_count; ++i) {
+      mask |= (uint32_t)nybler_vk_public_present_mode(modes[i]);
+    }
+  }
+  free(modes);
+  return mask;
+}
+
+NyblerPresentMode nybler_vulkan_surface_get_present_mode(const NyblerSurface *surface) {
+  NyblerVulkanContext *context;
+
+  if (!surface) return NYBLER_PRESENT_MODE_FIFO;
+  context = (NyblerVulkanContext *)surface->backend_context;
+  if (!context || !context->present_mode) return NYBLER_PRESENT_MODE_FIFO;
+  return context->present_mode;
+}
+
+NyblerResult nybler_vulkan_surface_set_present_mode(
+  NyblerSurface *surface,
+  NyblerPresentMode mode
+) {
+  NyblerVulkanContext *context;
+  NyblerResult result;
+
+  if (!surface) return NYBLER_ERROR_INVALID_ARGUMENT;
+  context = (NyblerVulkanContext *)surface->backend_context;
+  if (!context) return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+  if (!(nybler_vulkan_surface_supported_present_modes(surface) & (uint32_t)mode)) {
+    return NYBLER_ERROR_UNSUPPORTED;
+  }
+  /* A stale effective mode is not a no-op: recreate if the swapchain is gone. */
+  if (mode == context->present_mode && context->has_swapchain) {
+    context->requested_present_mode = mode;
+    return NYBLER_OK;
+  }
+
+  context->requested_present_mode = mode;
+  result = nybler_vk_recreate_swapchain(surface, surface->width, surface->height);
+  if (result == NYBLER_OK) {
+    surface->present_mode = context->present_mode;
+  }
+  return result;
 }
