@@ -36,8 +36,16 @@ int main(void) {
   NyblerRenderPassDescriptor pass_descriptor;
   NyblerBufferDescriptor buffer_descriptor;
   NyblerTextureDescriptor texture_descriptor;
+  NyblerTextureDescriptorEx texture_ex;
+  NyblerTextureViewDescriptor view_descriptor;
   NyblerSamplerDescriptor sampler_descriptor;
   NyblerExtent3D extent = {64, 64, 1};
+  NyblerExtent3D mip_extent = {8, 8, 1};
+  unsigned char mip0[8 * 8 * 4];
+  unsigned char mip1[4 * 4 * 4];
+  const void *mip_levels[2];
+  uint32_t capabilities;
+  uint32_t bit;
 
   NyblerInstance *instance = NULL;
   NyblerAdapter *adapter = NULL;
@@ -46,13 +54,18 @@ int main(void) {
   NyblerBuffer *vertices = NULL;
   NyblerBuffer *uniform = NULL;
   NyblerTexture *texture = NULL;
+  NyblerTexture *mip_texture = NULL;
+  NyblerTextureView *view = NULL;
   NyblerSampler *sampler = NULL;
+  NyblerSampler *compare_sampler = NULL;
   NyblerBindGroupLayout *layout = NULL;
   NyblerBindGroup *group = NULL;
   NyblerShaderModule *vertex_module = NULL;
   NyblerShaderModule *fragment_module = NULL;
   NyblerRenderPipeline *pipeline = NULL;
   NyblerCommandEncoder *encoder = NULL;
+  NyblerCommandEncoder *mip_encoder = NULL;
+  NyblerCommandBuffer *mip_commands = NULL;
   NyblerRenderPassEncoder *pass = NULL;
   NyblerRenderPassEncoder *nested = NULL;
   NyblerCommandBuffer *commands = NULL;
@@ -70,6 +83,16 @@ int main(void) {
   ) && ok;
   queue = nybler_device_get_queue(device);
   ok = check(queue != NULL, "get queue") && ok;
+
+  capabilities = nybler_device_get_capabilities(device);
+  for (bit = 0; bit < 8; ++bit) {
+    const uint32_t mask = 1u << bit;
+    ok = check(
+      nybler_device_supports_capability(device, (NyblerCapability)mask) ==
+        ((capabilities & mask) != 0),
+      "capability helper matches capability mask"
+    ) && ok;
+  }
 
   memset(&buffer_descriptor, 0, sizeof(buffer_descriptor));
   buffer_descriptor.size = sizeof(initial_vertices);
@@ -113,6 +136,75 @@ int main(void) {
     "create render texture"
   ) && ok;
 
+  {
+    NyblerTextureDescriptor invalid = texture_descriptor;
+    invalid.size.width = 0;
+    ok = check(
+      nybler_device_create_texture(device, &invalid, &mip_texture) != NYBLER_OK,
+      "reject zero-width texture"
+    ) && ok;
+    invalid = texture_descriptor;
+    invalid.mip_level_count = 0;
+    ok = check(
+      nybler_device_create_texture(device, &invalid, &mip_texture) != NYBLER_OK,
+      "reject zero-mip texture"
+    ) && ok;
+    invalid = texture_descriptor;
+    invalid.format = NYBLER_TEXTURE_FORMAT_UNDEFINED;
+    ok = check(
+      nybler_device_create_texture(device, &invalid, &mip_texture) != NYBLER_OK,
+      "reject undefined texture format"
+    ) && ok;
+  }
+
+  memset(mip0, 0x40, sizeof(mip0));
+  memset(mip1, 0x80, sizeof(mip1));
+  mip_levels[0] = mip0;
+  mip_levels[1] = mip1;
+  memset(&texture_ex, 0, sizeof(texture_ex));
+  texture_ex.version = 1;
+  texture_ex.base.format = NYBLER_TEXTURE_FORMAT_RGBA8_UNORM;
+  texture_ex.base.size = mip_extent;
+  texture_ex.base.mip_level_count = 2;
+  texture_ex.base.sample_count = 1;
+  texture_ex.base.usage = NYBLER_TEXTURE_USAGE_COPY_SRC |
+    NYBLER_TEXTURE_USAGE_COPY_DST | NYBLER_TEXTURE_USAGE_TEXTURE_BINDING;
+  texture_ex.mip_data = mip_levels;
+  texture_ex.mip_data_count = 2;
+  {
+    const NyblerResult texture_result =
+      nybler_device_create_texture_ex(device, &texture_ex, &mip_texture);
+    if (capabilities & NYBLER_CAPABILITY_MIPMAP_GENERATION) {
+      ok = check(texture_result == NYBLER_OK, "create mipped texture") && ok;
+    } else {
+      ok = check(
+        texture_result == NYBLER_ERROR_UNSUPPORTED,
+        "reject mipped texture without capability"
+      ) && ok;
+    }
+  }
+  texture_ex.version = 0;
+  ok = check(
+    nybler_device_create_texture_ex(device, &texture_ex, &mip_texture) != NYBLER_OK,
+    "reject unsupported texture descriptor version"
+  ) && ok;
+
+  memset(&view_descriptor, 0, sizeof(view_descriptor));
+  view_descriptor.texture = mip_texture;
+  view_descriptor.format = NYBLER_TEXTURE_FORMAT_RGBA8_UNORM;
+  view_descriptor.dimension = NYBLER_TEXTURE_VIEW_DIMENSION_2D;
+  view_descriptor.base_mip_level = 1;
+  view_descriptor.mip_level_count = 1;
+  {
+    const NyblerResult view_result =
+      nybler_device_create_texture_view(device, &view_descriptor, &view);
+    if (mip_texture && (capabilities & NYBLER_CAPABILITY_TEXTURE_VIEWS)) {
+      ok = check(view_result == NYBLER_OK, "create mip texture view") && ok;
+    } else {
+      ok = check(view_result != NYBLER_OK, "reject texture view without capability") && ok;
+    }
+  }
+
   memset(&sampler_descriptor, 0, sizeof(sampler_descriptor));
   sampler_descriptor.address_mode_u = NYBLER_ADDRESS_MODE_CLAMP_TO_EDGE;
   sampler_descriptor.address_mode_v = NYBLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -125,6 +217,22 @@ int main(void) {
     nybler_device_create_sampler(device, &sampler_descriptor, &sampler) == NYBLER_OK,
     "create sampler"
   ) && ok;
+
+  {
+    NyblerSamplerDescriptor compare = sampler_descriptor;
+    compare.compare = NYBLER_COMPARE_FUNCTION_LESS_EQUAL;
+    compare.label = "comparison";
+    const NyblerResult compare_result =
+      nybler_device_create_sampler(device, &compare, &compare_sampler);
+    if (capabilities & NYBLER_CAPABILITY_COMPARISON_SAMPLERS) {
+      ok = check(compare_result == NYBLER_OK, "create comparison sampler") && ok;
+    } else {
+      ok = check(
+        compare_result != NYBLER_OK,
+        "reject comparison sampler without capability"
+      ) && ok;
+    }
+  }
 
   ok = check(
     nybler_device_create_bind_group_layout(
@@ -175,6 +283,28 @@ int main(void) {
     "create command encoder"
   ) && ok;
 
+  ok = check(
+    nybler_device_create_command_encoder(device, &mip_encoder) == NYBLER_OK,
+    "create mip command encoder"
+  ) && ok;
+  {
+    NyblerTexture *mip_target = mip_texture ? mip_texture : texture;
+    const NyblerResult mip_result =
+      nybler_command_encoder_generate_mipmaps(mip_encoder, mip_target);
+    if (capabilities & NYBLER_CAPABILITY_MIPMAP_GENERATION) {
+      ok = check(mip_result == NYBLER_OK, "encode mipmap generation") && ok;
+      ok = check(
+        nybler_command_encoder_finish(mip_encoder, &mip_commands) == NYBLER_OK,
+        "finish mipmap command buffer"
+      ) && ok;
+    } else {
+      ok = check(
+        mip_result == NYBLER_ERROR_UNSUPPORTED,
+        "reject mipmap generation without capability"
+      ) && ok;
+    }
+  }
+
   memset(&attachment, 0, sizeof(attachment));
   attachment.texture = texture;
   attachment.clear_value = (NyblerColor){1.0f, 0.5f, 0.0f, 1.0f};
@@ -209,6 +339,8 @@ int main(void) {
 
   printf("nybler resources smoke: buffer/texture/sampler/pipeline/pass/queue ok\n");
 
+  nybler_command_buffer_release(mip_commands);
+  nybler_command_encoder_release(mip_encoder);
   nybler_command_encoder_release(encoder);
   nybler_render_pipeline_release(pipeline);
   nybler_shader_module_release(fragment_module);
@@ -216,6 +348,9 @@ int main(void) {
   nybler_bind_group_release(group);
   nybler_bind_group_layout_release(layout);
   nybler_sampler_release(sampler);
+  nybler_sampler_release(compare_sampler);
+  nybler_texture_view_release(view);
+  nybler_texture_release(mip_texture);
   nybler_texture_release(texture);
   nybler_buffer_release(uniform);
   nybler_buffer_release(vertices);

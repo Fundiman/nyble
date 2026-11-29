@@ -35,6 +35,16 @@ NyblerResult nybler_backend_create_texture(
 );
 void nybler_backend_destroy_texture(NyblerTexture *texture);
 
+NyblerResult nybler_backend_create_texture_view(
+  NyblerDevice *device,
+  NyblerTextureView *view
+);
+void nybler_backend_destroy_texture_view(NyblerTextureView *view);
+
+NyblerResult nybler_backend_generate_mipmaps(NyblerTexture *texture);
+
+uint32_t nybler_backend_get_capabilities(const NyblerDevice *device);
+
 NyblerResult nybler_backend_create_sampler(
   NyblerDevice *device,
   NyblerSampler *sampler

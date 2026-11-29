@@ -26,6 +26,10 @@ using NyPictureItem = NyblerDisplayItem;
 using NyEvent = NyblerEvent;
 using NyFrameInfo = NyblerFrameInfo;
 using NyFrameLoopOptions = NyblerFrameLoopOptions;
+using NyTextureViewDescriptor = NyblerTextureViewDescriptor;
+using NyTextureDescriptorEx = NyblerTextureDescriptorEx;
+using NyBindGroupEntryEx = NyblerBindGroupEntryEx;
+using NyBindGroupDescriptorEx = NyblerBindGroupDescriptorEx;
 
 /* A minimal paint description. It carries the color slot without adding a new
  * rendering path: callers pass it where a NyblerColor is expected. */
@@ -79,6 +83,24 @@ enum class ShaderStage : std::uint32_t {
   Vertex = NYBLER_SHADER_STAGE_VERTEX,
   Fragment = NYBLER_SHADER_STAGE_FRAGMENT,
   Compute = NYBLER_SHADER_STAGE_COMPUTE,
+};
+
+enum class Capability : std::uint32_t {
+  TextureViews = NYBLER_CAPABILITY_TEXTURE_VIEWS,
+  MipmapGeneration = NYBLER_CAPABILITY_MIPMAP_GENERATION,
+  MSAA = NYBLER_CAPABILITY_MSAA,
+  DepthStencil = NYBLER_CAPABILITY_DEPTH_STENCIL,
+  TextureArrays = NYBLER_CAPABILITY_TEXTURE_ARRAYS,
+  ComparisonSamplers = NYBLER_CAPABILITY_COMPARISON_SAMPLERS,
+  PipelineCache = NYBLER_CAPABILITY_PIPELINE_CACHE,
+  DescriptorPooling = NYBLER_CAPABILITY_DESCRIPTOR_POOLING,
+};
+
+enum class TextureViewDimension : std::uint32_t {
+  D2 = NYBLER_TEXTURE_VIEW_DIMENSION_2D,
+  D2Array = NYBLER_TEXTURE_VIEW_DIMENSION_2D_ARRAY,
+  Depth2D = NYBLER_TEXTURE_VIEW_DIMENSION_DEPTH_2D,
+  Depth2DArray = NYBLER_TEXTURE_VIEW_DIMENSION_DEPTH_2D_ARRAY,
 };
 
 enum class EventType : std::uint32_t {
@@ -172,6 +194,8 @@ template <>
 struct is_flag_enum<TextureUsage> : std::true_type {};
 template <>
 struct is_flag_enum<ShaderStage> : std::true_type {};
+template <>
+struct is_flag_enum<Capability> : std::true_type {};
 template <>
 struct is_flag_enum<FrameLoopFlag> : std::true_type {};
 
@@ -439,6 +463,64 @@ class Texture : public detail::OwnedHandle<NyblerTexture, nybler_texture_release
   using OwnedHandle::OwnedHandle;
 };
 
+class TextureView
+  : public detail::OwnedHandle<NyblerTextureView, nybler_texture_view_release> {
+ public:
+  using OwnedHandle::OwnedHandle;
+};
+
+class BindGroup : public detail::OwnedHandle<NyblerBindGroup, nybler_bind_group_release> {
+ public:
+  using OwnedHandle::OwnedHandle;
+};
+
+class Device : public detail::BorrowedHandle<NyblerDevice> {
+ public:
+  using BorrowedHandle::BorrowedHandle;
+
+  [[nodiscard]] std::uint32_t capabilities() const noexcept {
+    return nybler_device_get_capabilities(handle_);
+  }
+
+  [[nodiscard]] bool supports(Capability capability) const noexcept {
+    return nybler_device_supports_capability(
+      handle_, static_cast<NyblerCapability>(capability)) != 0;
+  }
+
+  NyblerResult create_texture_ex(
+    const NyblerTextureDescriptorEx &descriptor,
+    Texture &out_texture
+  ) {
+    NyblerTexture *raw = nullptr;
+    const NyblerResult result =
+      nybler_device_create_texture_ex(handle_, &descriptor, &raw);
+    if (result == NYBLER_OK) out_texture.reset(raw);
+    return result;
+  }
+
+  NyblerResult create_texture_view(
+    const NyblerTextureViewDescriptor &descriptor,
+    TextureView &out_view
+  ) {
+    NyblerTextureView *raw = nullptr;
+    const NyblerResult result =
+      nybler_device_create_texture_view(handle_, &descriptor, &raw);
+    if (result == NYBLER_OK) out_view.reset(raw);
+    return result;
+  }
+
+  NyblerResult create_bind_group_ex(
+    const NyblerBindGroupDescriptorEx &descriptor,
+    BindGroup &out_group
+  ) {
+    NyblerBindGroup *raw = nullptr;
+    const NyblerResult result =
+      nybler_device_create_bind_group_ex(handle_, &descriptor, &raw);
+    if (result == NYBLER_OK) out_group.reset(raw);
+    return result;
+  }
+};
+
 class ComputePipeline
   : public detail::OwnedHandle<NyblerComputePipeline, nybler_compute_pipeline_release> {
  public:
@@ -684,6 +766,14 @@ class CommandEncoder
     destination.rows_per_image = rows_per_image;
 
     return copy_texture_to_buffer(source, destination, copy_size);
+  }
+
+  NyblerResult generate_mipmaps(NyblerTexture *texture) {
+    return nybler_command_encoder_generate_mipmaps(handle_, texture);
+  }
+
+  NyblerResult generate_mipmaps(const Texture &texture) {
+    return generate_mipmaps(texture.native_handle());
   }
 
   NyblerResult finish(CommandBuffer &out_commands) {

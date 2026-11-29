@@ -94,6 +94,54 @@ static_assert(
   canvas.clear_vertex_arena();
 }
 
+/* Compile-only coverage for the additive advanced-resource wrapper. */
+[[maybe_unused]] void advanced_resource_wrapper_syntax(
+  nybler::Device &device,
+  nybler::CommandEncoder &encoder,
+  nybler::Texture &texture
+) {
+  static_assert(
+    nybler::flags(
+      nybler::Capability::TextureViews,
+      nybler::Capability::MipmapGeneration) ==
+      (NYBLER_CAPABILITY_TEXTURE_VIEWS | NYBLER_CAPABILITY_MIPMAP_GENERATION),
+    "typed capability flags must match C capability bits"
+  );
+
+  const std::uint32_t capabilities = device.capabilities();
+  (void)capabilities;
+  (void)device.supports(nybler::Capability::TextureArrays);
+
+  NyblerTextureDescriptorEx texture_ex{};
+  texture_ex.version = 1;
+  texture_ex.base.format = NYBLER_TEXTURE_FORMAT_RGBA8_UNORM;
+  texture_ex.base.mip_level_count = 2;
+  texture_ex.base.sample_count = 1;
+  nybler::Texture created_texture;
+  (void)device.create_texture_ex(texture_ex, created_texture);
+
+  NyblerTextureViewDescriptor view_descriptor{};
+  view_descriptor.texture = texture.native_handle();
+  view_descriptor.format = NYBLER_TEXTURE_FORMAT_RGBA8_UNORM;
+  view_descriptor.dimension = static_cast<NyblerTextureViewDimension>(
+    nybler::TextureViewDimension::D2);
+  nybler::TextureView view;
+  (void)device.create_texture_view(view_descriptor, view);
+
+  NyblerBindGroupEntryEx entry{};
+  entry.binding = 0;
+  entry.texture_view = view.native_handle();
+  NyblerBindGroupDescriptorEx group_descriptor{};
+  group_descriptor.version = 1;
+  group_descriptor.entries = &entry;
+  group_descriptor.entry_count = 1;
+  nybler::BindGroup group;
+  (void)device.create_bind_group_ex(group_descriptor, group);
+
+  (void)encoder.generate_mipmaps(texture);
+  (void)encoder.generate_mipmaps(texture.native_handle());
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {

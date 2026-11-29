@@ -79,6 +79,72 @@ static uint32_t nybler_texture_bytes_per_pixel(NyblerTextureFormat format) {
   }
 }
 
+static int nybler_texture_is_depth(NyblerTextureFormat format) {
+  return format == NYBLER_TEXTURE_FORMAT_DEPTH24_PLUS ||
+         format == NYBLER_TEXTURE_FORMAT_DEPTH32_FLOAT;
+}
+
+static uint32_t nybler_mip_level_limit(uint32_t width, uint32_t height) {
+  uint32_t largest = width > height ? width : height;
+  uint32_t levels = 1;
+  while (largest > 1) {
+    ++levels;
+    largest >>= 1;
+  }
+  return levels;
+}
+
+static int nybler_validate_texture_descriptor(
+  const NyblerTextureDescriptor *descriptor
+) {
+  const uint32_t known_usage =
+    NYBLER_TEXTURE_USAGE_COPY_SRC | NYBLER_TEXTURE_USAGE_COPY_DST |
+    NYBLER_TEXTURE_USAGE_TEXTURE_BINDING |
+    NYBLER_TEXTURE_USAGE_STORAGE_BINDING |
+    NYBLER_TEXTURE_USAGE_RENDER_ATTACHMENT;
+
+  if (!descriptor) return 0;
+  if (descriptor->format == NYBLER_TEXTURE_FORMAT_UNDEFINED ||
+      !nybler_texture_bytes_per_pixel(descriptor->format)) {
+    return 0;
+  }
+  if (descriptor->size.width == 0 || descriptor->size.height == 0 ||
+      descriptor->size.depth_or_array_layers == 0 ||
+      descriptor->mip_level_count == 0 || descriptor->sample_count == 0 ||
+      descriptor->usage == 0 || (descriptor->usage & ~known_usage)) {
+    return 0;
+  }
+  if (descriptor->sample_count != 1 && descriptor->sample_count != 4) return 0;
+  if (descriptor->sample_count == 4 && descriptor->mip_level_count != 1) return 0;
+  if (nybler_texture_is_depth(descriptor->format) &&
+      descriptor->sample_count != 1) {
+    return 0;
+  }
+  if (descriptor->mip_level_count >
+      nybler_mip_level_limit(descriptor->size.width, descriptor->size.height)) {
+    return 0;
+  }
+  if (descriptor->initial_data &&
+      (descriptor->sample_count != 1 ||
+       descriptor->size.depth_or_array_layers != 1)) {
+    return 0;
+  }
+  return 1;
+}
+
+uint32_t nybler_device_get_capabilities(const NyblerDevice *device) {
+  return nybler_backend_get_capabilities(device);
+}
+
+int nybler_device_supports_capability(
+  const NyblerDevice *device,
+  NyblerCapability capability
+) {
+  const uint32_t bit = (uint32_t)capability;
+  if (!bit) return 0;
+  return (nybler_backend_get_capabilities(device) & bit) != 0;
+}
+
 NyblerResult nybler_device_create_buffer(
   NyblerDevice *device,
   const NyblerBufferDescriptor *descriptor,
@@ -170,30 +236,26 @@ void nybler_buffer_release(NyblerBuffer *buffer) {
   free(buffer);
 }
 
-NyblerResult nybler_device_create_texture(
+static NyblerResult nybler_device_create_texture_common(
   NyblerDevice *device,
   const NyblerTextureDescriptor *descriptor,
+  const void *const *mip_data,
+  uint32_t mip_data_count,
   NyblerTexture **out_texture
 ) {
   NyblerTexture *texture;
   NyblerResult result;
 
-  if (!device || !descriptor || !out_texture) return NYBLER_ERROR_INVALID_ARGUMENT;
+  if (!device || !out_texture || !nybler_validate_texture_descriptor(descriptor)) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
   *out_texture = NULL;
-  if (descriptor->format == NYBLER_TEXTURE_FORMAT_UNDEFINED ||
-      descriptor->size.width == 0 || descriptor->size.height == 0 ||
-      descriptor->size.depth_or_array_layers == 0 ||
-      descriptor->mip_level_count == 0 || descriptor->sample_count == 0 ||
-      descriptor->usage == 0) {
-    return NYBLER_ERROR_INVALID_ARGUMENT;
-  }
-  if (descriptor->sample_count != 1 && descriptor->sample_count != 4) {
-    return NYBLER_ERROR_INVALID_ARGUMENT;
-  }
 
   texture = (NyblerTexture *)calloc(1, sizeof(*texture));
   if (!texture) return NYBLER_ERROR_OUT_OF_MEMORY;
   texture->descriptor = *descriptor;
+  texture->initial_data_levels = mip_data;
+  texture->initial_data_level_count = mip_data_count;
   if (descriptor->label) {
     texture->label = nybler_internal_duplicate_string(descriptor->label);
     if (!texture->label) {
@@ -203,6 +265,8 @@ NyblerResult nybler_device_create_texture(
   }
   texture->device = device;
   result = nybler_backend_create_texture(device, texture);
+  texture->initial_data_levels = NULL;
+  texture->initial_data_level_count = 0;
   if (result != NYBLER_OK) {
     free(texture->label);
     free(texture);
@@ -212,11 +276,128 @@ NyblerResult nybler_device_create_texture(
   return NYBLER_OK;
 }
 
+NyblerResult nybler_device_create_texture(
+  NyblerDevice *device,
+  const NyblerTextureDescriptor *descriptor,
+  NyblerTexture **out_texture
+) {
+  return nybler_device_create_texture_common(
+    device, descriptor, NULL, 0, out_texture);
+}
+
+NyblerResult nybler_device_create_texture_ex(
+  NyblerDevice *device,
+  const NyblerTextureDescriptorEx *descriptor,
+  NyblerTexture **out_texture
+) {
+  if (!descriptor || !out_texture) return NYBLER_ERROR_INVALID_ARGUMENT;
+  *out_texture = NULL;
+  if (descriptor->version != 1 || descriptor->flags != 0) {
+    return NYBLER_ERROR_UNSUPPORTED;
+  }
+  if (!nybler_validate_texture_descriptor(&descriptor->base)) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (descriptor->mip_data) {
+    if (descriptor->mip_data_count != descriptor->base.mip_level_count) {
+      return NYBLER_ERROR_INVALID_ARGUMENT;
+    }
+  } else if (descriptor->mip_data_count != 0) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+
+  return nybler_device_create_texture_common(
+    device,
+    &descriptor->base,
+    descriptor->mip_data,
+    descriptor->mip_data_count,
+    out_texture
+  );
+}
+
 void nybler_texture_release(NyblerTexture *texture) {
   if (!texture) return;
   nybler_backend_destroy_texture(texture);
   free(texture->label);
   free(texture);
+}
+
+NyblerResult nybler_device_create_texture_view(
+  NyblerDevice *device,
+  const NyblerTextureViewDescriptor *descriptor,
+  NyblerTextureView **out_view
+) {
+  NyblerTextureView *view;
+  NyblerResult result;
+  const NyblerTextureDescriptor *texture_descriptor;
+  uint32_t remaining_mips;
+  uint32_t remaining_layers;
+
+  if (!device || !descriptor || !out_view || !descriptor->texture) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  *out_view = NULL;
+  texture_descriptor = &descriptor->texture->descriptor;
+  if (descriptor->format != texture_descriptor->format ||
+      !nybler_in_range(descriptor->dimension,
+                       NYBLER_TEXTURE_VIEW_DIMENSION_2D,
+                       NYBLER_TEXTURE_VIEW_DIMENSION_DEPTH_2D_ARRAY)) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if ((nybler_texture_is_depth(descriptor->format) &&
+       descriptor->dimension != NYBLER_TEXTURE_VIEW_DIMENSION_DEPTH_2D &&
+       descriptor->dimension != NYBLER_TEXTURE_VIEW_DIMENSION_DEPTH_2D_ARRAY) ||
+      (!nybler_texture_is_depth(descriptor->format) &&
+       (descriptor->dimension == NYBLER_TEXTURE_VIEW_DIMENSION_DEPTH_2D ||
+        descriptor->dimension == NYBLER_TEXTURE_VIEW_DIMENSION_DEPTH_2D_ARRAY))) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (descriptor->base_mip_level >= texture_descriptor->mip_level_count ||
+      descriptor->base_array_layer >=
+        texture_descriptor->size.depth_or_array_layers) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  remaining_mips =
+    texture_descriptor->mip_level_count - descriptor->base_mip_level;
+  remaining_layers =
+    texture_descriptor->size.depth_or_array_layers - descriptor->base_array_layer;
+  if ((descriptor->mip_level_count &&
+       descriptor->mip_level_count > remaining_mips) ||
+      (descriptor->array_layer_count &&
+       descriptor->array_layer_count > remaining_layers) ||
+      (descriptor->array_layer_count > 1 &&
+       descriptor->dimension != NYBLER_TEXTURE_VIEW_DIMENSION_2D_ARRAY &&
+       descriptor->dimension != NYBLER_TEXTURE_VIEW_DIMENSION_DEPTH_2D_ARRAY)) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+
+  view = (NyblerTextureView *)calloc(1, sizeof(*view));
+  if (!view) return NYBLER_ERROR_OUT_OF_MEMORY;
+  view->descriptor = *descriptor;
+  if (descriptor->label) {
+    view->label = nybler_internal_duplicate_string(descriptor->label);
+    if (!view->label) {
+      free(view);
+      return NYBLER_ERROR_OUT_OF_MEMORY;
+    }
+  }
+  view->device = device;
+  view->texture = descriptor->texture;
+  result = nybler_backend_create_texture_view(device, view);
+  if (result != NYBLER_OK) {
+    free(view->label);
+    free(view);
+    return result;
+  }
+  *out_view = view;
+  return NYBLER_OK;
+}
+
+void nybler_texture_view_release(NyblerTextureView *view) {
+  if (!view) return;
+  nybler_backend_destroy_texture_view(view);
+  free(view->label);
+  free(view);
 }
 
 NyblerResult nybler_device_create_sampler(
@@ -360,9 +541,22 @@ static const NyblerBindGroupLayoutEntry *nybler_layout_entry(
   return NULL;
 }
 
-NyblerResult nybler_device_create_bind_group(
+typedef struct NyblerBindGroupInputEntry {
+  uint32_t binding;
+  NyblerBuffer *buffer;
+  uint64_t offset;
+  uint64_t size;
+  NyblerTexture *texture;
+  NyblerTextureView *texture_view;
+  NyblerSampler *sampler;
+} NyblerBindGroupInputEntry;
+
+static NyblerResult nybler_device_create_bind_group_common(
   NyblerDevice *device,
-  const NyblerBindGroupDescriptor *descriptor,
+  const NyblerBindGroupLayout *layout,
+  const NyblerBindGroupInputEntry *entries,
+  size_t entry_count,
+  const char *label,
   NyblerBindGroup **out_group
 ) {
   NyblerBindGroup *group;
@@ -370,16 +564,16 @@ NyblerResult nybler_device_create_bind_group(
   size_t i;
   uint64_t size;
 
-  if (!device || !descriptor || !out_group) return NYBLER_ERROR_INVALID_ARGUMENT;
-  *out_group = NULL;
-  if (!descriptor->layout || !descriptor->entries ||
-      descriptor->entry_count != descriptor->layout->entry_count) {
+  if (!device || !out_group || !layout || !entries ||
+      entry_count != layout->entry_count) {
     return NYBLER_ERROR_INVALID_ARGUMENT;
   }
-  for (i = 0; i < descriptor->entry_count; ++i) {
-    const NyblerBindGroupEntry *entry = &descriptor->entries[i];
+  *out_group = NULL;
+
+  for (i = 0; i < entry_count; ++i) {
+    const NyblerBindGroupInputEntry *entry = &entries[i];
     const NyblerBindGroupLayoutEntry *layout_entry =
-      nybler_layout_entry(descriptor->layout, entry->binding);
+      nybler_layout_entry(layout, entry->binding);
     int is_buffer = layout_entry &&
       layout_entry->binding_type >= NYBLER_BINDING_TYPE_UNIFORM_BUFFER &&
       layout_entry->binding_type <= NYBLER_BINDING_TYPE_READ_ONLY_STORAGE_BUFFER;
@@ -396,21 +590,33 @@ NyblerResult nybler_device_create_bind_group(
       return NYBLER_ERROR_INVALID_ARGUMENT;
     }
     if (is_sampler && !entry->sampler) return NYBLER_ERROR_INVALID_ARGUMENT;
-    if (is_texture && !entry->texture) return NYBLER_ERROR_INVALID_ARGUMENT;
+    if (is_sampler &&
+        (layout_entry->binding_type == NYBLER_BINDING_TYPE_COMPARISON_SAMPLER) !=
+        (entry->sampler->descriptor.compare != NYBLER_COMPARE_FUNCTION_NONE)) {
+      return NYBLER_ERROR_INVALID_ARGUMENT;
+    }
+    if (is_texture && (!entry->texture_view && !entry->texture)) {
+      return NYBLER_ERROR_INVALID_ARGUMENT;
+    }
+    if (is_texture && entry->texture_view &&
+        !(entry->texture_view->texture->descriptor.usage &
+          NYBLER_TEXTURE_USAGE_TEXTURE_BINDING)) {
+      return NYBLER_ERROR_INVALID_ARGUMENT;
+    }
   }
 
   group = (NyblerBindGroup *)calloc(1, sizeof(*group));
   if (!group) return NYBLER_ERROR_OUT_OF_MEMORY;
   group->entries = (NyblerBindGroupEntryStorage *)calloc(
-    descriptor->entry_count, sizeof(*group->entries));
+    entry_count, sizeof(*group->entries));
   if (!group->entries) {
     free(group);
     return NYBLER_ERROR_OUT_OF_MEMORY;
   }
-  for (i = 0; i < descriptor->entry_count; ++i) {
-    const NyblerBindGroupEntry *entry = &descriptor->entries[i];
+  for (i = 0; i < entry_count; ++i) {
+    const NyblerBindGroupInputEntry *entry = &entries[i];
     const NyblerBindGroupLayoutEntry *layout_entry =
-      nybler_layout_entry(descriptor->layout, entry->binding);
+      nybler_layout_entry(layout, entry->binding);
     size = entry->size;
     if (entry->buffer && size == 0) size = entry->buffer->size - entry->offset;
     group->entries[i].binding = entry->binding;
@@ -418,11 +624,12 @@ NyblerResult nybler_device_create_bind_group(
     group->entries[i].offset = entry->offset;
     group->entries[i].size = size;
     group->entries[i].texture = entry->texture;
+    group->entries[i].texture_view = entry->texture_view;
     group->entries[i].sampler = entry->sampler;
     group->entries[i].binding_type = layout_entry->binding_type;
   }
-  if (descriptor->label) {
-    group->label = nybler_internal_duplicate_string(descriptor->label);
+  if (label) {
+    group->label = nybler_internal_duplicate_string(label);
     if (!group->label) {
       free(group->entries);
       free(group);
@@ -431,8 +638,8 @@ NyblerResult nybler_device_create_bind_group(
   }
 
   group->device = device;
-  group->layout = descriptor->layout;
-  group->entry_count = descriptor->entry_count;
+  group->layout = layout;
+  group->entry_count = entry_count;
   result = nybler_backend_create_bind_group(device, group);
   if (result != NYBLER_OK) {
     free(group->label);
@@ -442,6 +649,85 @@ NyblerResult nybler_device_create_bind_group(
   }
   *out_group = group;
   return NYBLER_OK;
+}
+
+NyblerResult nybler_device_create_bind_group(
+  NyblerDevice *device,
+  const NyblerBindGroupDescriptor *descriptor,
+  NyblerBindGroup **out_group
+) {
+  NyblerBindGroupInputEntry *entries;
+  NyblerResult result;
+  size_t i;
+
+  if (!device || !descriptor || !out_group) return NYBLER_ERROR_INVALID_ARGUMENT;
+  *out_group = NULL;
+  if (!descriptor->layout || !descriptor->entries ||
+      descriptor->entry_count != descriptor->layout->entry_count) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  entries = (NyblerBindGroupInputEntry *)calloc(
+    descriptor->entry_count, sizeof(*entries));
+  if (!entries) return NYBLER_ERROR_OUT_OF_MEMORY;
+  for (i = 0; i < descriptor->entry_count; ++i) {
+    entries[i].binding = descriptor->entries[i].binding;
+    entries[i].buffer = descriptor->entries[i].buffer;
+    entries[i].offset = descriptor->entries[i].offset;
+    entries[i].size = descriptor->entries[i].size;
+    entries[i].texture = descriptor->entries[i].texture;
+    entries[i].sampler = descriptor->entries[i].sampler;
+  }
+  result = nybler_device_create_bind_group_common(
+    device,
+    descriptor->layout,
+    entries,
+    descriptor->entry_count,
+    descriptor->label,
+    out_group
+  );
+  free(entries);
+  return result;
+}
+
+NyblerResult nybler_device_create_bind_group_ex(
+  NyblerDevice *device,
+  const NyblerBindGroupDescriptorEx *descriptor,
+  NyblerBindGroup **out_group
+) {
+  NyblerBindGroupInputEntry *entries;
+  NyblerResult result;
+  size_t i;
+
+  if (!device || !descriptor || !out_group) return NYBLER_ERROR_INVALID_ARGUMENT;
+  *out_group = NULL;
+  if (descriptor->version != 1 || descriptor->flags != 0) {
+    return NYBLER_ERROR_UNSUPPORTED;
+  }
+  if (!descriptor->layout || !descriptor->entries ||
+      descriptor->entry_count != descriptor->layout->entry_count) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  entries = (NyblerBindGroupInputEntry *)calloc(
+    descriptor->entry_count, sizeof(*entries));
+  if (!entries) return NYBLER_ERROR_OUT_OF_MEMORY;
+  for (i = 0; i < descriptor->entry_count; ++i) {
+    entries[i].binding = descriptor->entries[i].binding;
+    entries[i].buffer = descriptor->entries[i].buffer;
+    entries[i].offset = descriptor->entries[i].offset;
+    entries[i].size = descriptor->entries[i].size;
+    entries[i].texture_view = descriptor->entries[i].texture_view;
+    entries[i].sampler = descriptor->entries[i].sampler;
+  }
+  result = nybler_device_create_bind_group_common(
+    device,
+    descriptor->layout,
+    entries,
+    descriptor->entry_count,
+    descriptor->label,
+    out_group
+  );
+  free(entries);
+  return result;
 }
 
 void nybler_bind_group_release(NyblerBindGroup *group) {
@@ -1033,8 +1319,15 @@ NyblerResult nybler_command_encoder_copy_texture_to_buffer(
        destination->rows_per_image < copy_size->height)) {
     return NYBLER_ERROR_INVALID_ARGUMENT;
   }
-  required = ((uint64_t)copy_size->height - 1) * destination->bytes_per_row +
-    row_size;
+  {
+    uint64_t rows_per_image = destination->rows_per_image
+      ? destination->rows_per_image : copy_size->height;
+    required =
+      ((uint64_t)copy_size->depth_or_array_layers - 1) * rows_per_image *
+        destination->bytes_per_row +
+      ((uint64_t)copy_size->height - 1) * destination->bytes_per_row +
+      row_size;
+  }
   if (!nybler_buffer_fits(destination->buffer, destination->offset, required)) {
     return NYBLER_ERROR_INVALID_ARGUMENT;
   }
@@ -1044,6 +1337,34 @@ NyblerResult nybler_command_encoder_copy_texture_to_buffer(
   command.data.copy_texture_to_buffer.source = *source;
   command.data.copy_texture_to_buffer.destination = *destination;
   command.data.copy_texture_to_buffer.size = *copy_size;
+  return nybler_encoder_append(encoder, &command);
+}
+
+NyblerResult nybler_command_encoder_generate_mipmaps(
+  NyblerCommandEncoder *encoder,
+  NyblerTexture *texture
+) {
+  NyblerCommand command;
+  const NyblerTextureDescriptor *descriptor;
+
+  if (!encoder || !texture) return NYBLER_ERROR_INVALID_ARGUMENT;
+  if (nybler_encoder_has_active_pass(encoder)) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  descriptor = &texture->descriptor;
+  if (!nybler_device_supports_capability(
+        texture->device, NYBLER_CAPABILITY_MIPMAP_GENERATION)) {
+    return NYBLER_ERROR_UNSUPPORTED;
+  }
+  if (descriptor->mip_level_count < 2 || descriptor->sample_count != 1 ||
+      !(descriptor->usage & NYBLER_TEXTURE_USAGE_COPY_SRC) ||
+      !(descriptor->usage & NYBLER_TEXTURE_USAGE_COPY_DST)) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+
+  memset(&command, 0, sizeof(command));
+  command.kind = NYBLER_COMMAND_GENERATE_MIPMAPS;
+  command.data.generate_mipmaps.texture = texture;
   return nybler_encoder_append(encoder, &command);
 }
 

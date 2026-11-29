@@ -20,6 +20,13 @@ NyblerResult nybler_metal_write_buffer(NyblerBuffer *buffer, uint64_t offset, co
 NyblerResult nybler_metal_create_texture(NyblerDevice *device, NyblerTexture *texture);
 void nybler_metal_destroy_texture(NyblerTexture *texture);
 
+NyblerResult nybler_metal_create_texture_view(
+  NyblerDevice *device,
+  NyblerTextureView *view
+);
+void nybler_metal_destroy_texture_view(NyblerTextureView *view);
+NyblerResult nybler_metal_generate_mipmaps(NyblerTexture *texture);
+
 NyblerResult nybler_metal_create_sampler(NyblerDevice *device, NyblerSampler *sampler);
 void nybler_metal_destroy_sampler(NyblerSampler *sampler);
 

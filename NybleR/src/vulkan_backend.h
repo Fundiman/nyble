@@ -19,6 +19,13 @@ NyblerResult nybler_vulkan_write_buffer(NyblerBuffer *buffer, uint64_t offset, c
 NyblerResult nybler_vulkan_create_texture(NyblerDevice *device, NyblerTexture *texture);
 void nybler_vulkan_destroy_texture(NyblerTexture *texture);
 
+NyblerResult nybler_vulkan_create_texture_view(
+  NyblerDevice *device,
+  NyblerTextureView *view
+);
+void nybler_vulkan_destroy_texture_view(NyblerTextureView *view);
+NyblerResult nybler_vulkan_generate_mipmaps(NyblerTexture *texture);
+
 NyblerResult nybler_vulkan_create_sampler(NyblerDevice *device, NyblerSampler *sampler);
 void nybler_vulkan_destroy_sampler(NyblerSampler *sampler);
 

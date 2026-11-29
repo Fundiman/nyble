@@ -71,6 +71,18 @@ typedef struct NyblerMetalBindingInfo {
 }
 @end
 
+/* A view owns its MTLTexture view object but borrows the parent texture. */
+@interface NyblerMetalTextureViewBox : NSObject
+@property (nonatomic, strong) id<MTLTexture> texture;
+@end
+
+@implementation NyblerMetalTextureViewBox
+- (void)dealloc {
+  NYBLER_OBJC_RELEASE(_texture);
+  NYBLER_SUPER_DEALLOC();
+}
+@end
+
 @interface NyblerMetalSamplerBox : NSObject
 @property (nonatomic, strong) id<MTLSamplerState> sampler;
 @end
@@ -177,6 +189,8 @@ typedef struct NyblerMetalBindingInfo {
 @property (nonatomic, assign) NSUInteger destination_bytes_per_row;
 @property (nonatomic, assign) NSUInteger bytes_per_row;
 @property (nonatomic, assign) NSUInteger rows;
+@property (nonatomic, assign) NSUInteger slices;
+@property (nonatomic, assign) NSUInteger rows_per_image;
 @end
 
 @implementation NyblerMetalCopyRecord
@@ -229,17 +243,58 @@ static NyblerMetalContextImpl *nybler_metal_surface_context(NyblerSurface *surfa
 
 static MTLPixelFormat nybler_metal_pixel_format(NyblerTextureFormat format) {
   switch (format) {
+    case NYBLER_TEXTURE_FORMAT_R8_UNORM: return MTLPixelFormatR8Unorm;
+    case NYBLER_TEXTURE_FORMAT_RG8_UNORM: return MTLPixelFormatRG8Unorm;
     case NYBLER_TEXTURE_FORMAT_RGBA8_UNORM: return MTLPixelFormatRGBA8Unorm;
     case NYBLER_TEXTURE_FORMAT_BGRA8_UNORM: return MTLPixelFormatBGRA8Unorm;
+    case NYBLER_TEXTURE_FORMAT_R16_FLOAT: return MTLPixelFormatR16Float;
+    case NYBLER_TEXTURE_FORMAT_R32_FLOAT: return MTLPixelFormatR32Float;
+    case NYBLER_TEXTURE_FORMAT_RG32_FLOAT: return MTLPixelFormatRG32Float;
+    case NYBLER_TEXTURE_FORMAT_RGBA32_FLOAT: return MTLPixelFormatRGBA32Float;
+    case NYBLER_TEXTURE_FORMAT_DEPTH24_PLUS: return MTLPixelFormatDepth24Unorm_Stencil8;
+    case NYBLER_TEXTURE_FORMAT_DEPTH32_FLOAT: return MTLPixelFormatDepth32Float;
     default: return MTLPixelFormatInvalid;
   }
 }
 
 static uint32_t nybler_metal_bytes_per_pixel(NyblerTextureFormat format) {
   switch (format) {
+    case NYBLER_TEXTURE_FORMAT_R8_UNORM: return 1;
+    case NYBLER_TEXTURE_FORMAT_RG8_UNORM:
+    case NYBLER_TEXTURE_FORMAT_R16_FLOAT: return 2;
     case NYBLER_TEXTURE_FORMAT_RGBA8_UNORM:
-    case NYBLER_TEXTURE_FORMAT_BGRA8_UNORM: return 4;
+    case NYBLER_TEXTURE_FORMAT_BGRA8_UNORM:
+    case NYBLER_TEXTURE_FORMAT_R32_FLOAT:
+    case NYBLER_TEXTURE_FORMAT_DEPTH24_PLUS:
+    case NYBLER_TEXTURE_FORMAT_DEPTH32_FLOAT: return 4;
+    case NYBLER_TEXTURE_FORMAT_RG32_FLOAT: return 8;
+    case NYBLER_TEXTURE_FORMAT_RGBA32_FLOAT: return 16;
     default: return 0;
+  }
+}
+
+static int nybler_metal_is_depth_format(NyblerTextureFormat format) {
+  return format == NYBLER_TEXTURE_FORMAT_DEPTH24_PLUS ||
+         format == NYBLER_TEXTURE_FORMAT_DEPTH32_FLOAT;
+}
+
+static uint32_t nybler_metal_mip_size(uint32_t size, uint32_t level) {
+  uint32_t value = size >> level;
+  return value ? value : 1;
+}
+
+static MTLTextureType nybler_metal_texture_type(
+  NyblerTextureViewDimension dimension,
+  uint32_t layer_count
+) {
+  switch (dimension) {
+    case NYBLER_TEXTURE_VIEW_DIMENSION_2D_ARRAY:
+    case NYBLER_TEXTURE_VIEW_DIMENSION_DEPTH_2D_ARRAY:
+      return layer_count > 1 ? MTLTextureType2DArray : MTLTextureType2D;
+    case NYBLER_TEXTURE_VIEW_DIMENSION_DEPTH_2D:
+    case NYBLER_TEXTURE_VIEW_DIMENSION_2D:
+    default:
+      return MTLTextureType2D;
   }
 }
 
@@ -253,7 +308,7 @@ static MTLTextureUsage nybler_metal_texture_usage(uint32_t usage) {
     result |= MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
   }
   if (usage & (NYBLER_TEXTURE_USAGE_COPY_SRC | NYBLER_TEXTURE_USAGE_COPY_DST)) {
-    if (result == 0) result = MTLTextureUsageShaderRead;
+    result |= MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
   }
   return (MTLTextureUsage)result;
 }
@@ -639,35 +694,68 @@ NyblerResult nybler_metal_create_texture(NyblerDevice *device, NyblerTexture *te
   NyblerMetalContextImpl *context = nybler_metal_context(device ? device : texture->device);
   if (!context || !context.device) return NYBLER_ERROR_BACKEND_UNAVAILABLE;
 
-  MTLPixelFormat format = nybler_metal_pixel_format(texture->descriptor.format);
-  uint32_t bpp = nybler_metal_bytes_per_pixel(texture->descriptor.format);
-  const NyblerExtent3D *size = &texture->descriptor.size;
+  const NyblerTextureDescriptor *descriptor = &texture->descriptor;
+  MTLPixelFormat format = nybler_metal_pixel_format(descriptor->format);
+  uint32_t bpp = nybler_metal_bytes_per_pixel(descriptor->format);
+  const NyblerExtent3D *size = &descriptor->size;
+  int is_depth = nybler_metal_is_depth_format(descriptor->format);
   if (format == MTLPixelFormatInvalid || bpp == 0 || size->width == 0 ||
-      size->height == 0 || size->depth_or_array_layers != 1 ||
-      texture->descriptor.mip_level_count != 1 ||
-      texture->descriptor.sample_count != 1) {
+      size->height == 0 || size->depth_or_array_layers == 0 ||
+      descriptor->mip_level_count == 0) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if ((descriptor->sample_count != 1 && descriptor->sample_count != 4) ||
+      (descriptor->sample_count == 4 && descriptor->mip_level_count != 1) ||
+      (is_depth && descriptor->sample_count != 1)) {
     return NYBLER_ERROR_UNSUPPORTED;
   }
 
-  MTLTextureDescriptor *descriptor =
+  MTLTextureDescriptor *mtl_descriptor =
     [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
                                                        width:(NSUInteger)size->width
                                                       height:(NSUInteger)size->height
                                                    mipmapped:NO];
-  if (!descriptor) return NYBLER_ERROR_OUT_OF_MEMORY;
-  descriptor.usage = (MTLTextureUsage)(
-    nybler_metal_texture_usage(texture->descriptor.usage) | MTLTextureUsageShaderRead);
-  descriptor.storageMode = MTLStorageModeShared;
+  if (!mtl_descriptor) return NYBLER_ERROR_OUT_OF_MEMORY;
+  mtl_descriptor.textureType = size->depth_or_array_layers > 1
+    ? MTLTextureType2DArray : MTLTextureType2D;
+  mtl_descriptor.mipmapLevelCount = descriptor->mip_level_count;
+  mtl_descriptor.arrayLength = size->depth_or_array_layers;
+  mtl_descriptor.sampleCount = descriptor->sample_count == 4 ? 4 : 1;
+  mtl_descriptor.depth = is_depth ? YES : NO;
+  mtl_descriptor.usage = (MTLTextureUsage)(
+    nybler_metal_texture_usage(descriptor->usage) | MTLTextureUsageShaderRead);
+  mtl_descriptor.storageMode = MTLStorageModeShared;
 
-  id<MTLTexture> mtl_texture = [context.device newTextureWithDescriptor:descriptor];
+  id<MTLTexture> mtl_texture = [context.device newTextureWithDescriptor:mtl_descriptor];
   if (!mtl_texture) return NYBLER_ERROR_OUT_OF_MEMORY;
 
-  if (texture->descriptor.initial_data) {
-    NSUInteger row_bytes = (NSUInteger)size->width * bpp;
-    [mtl_texture replaceRegion:MTLRegionMake2D(0, 0, size->width, size->height)
-                   mipmapLevel:0
-                     withBytes:texture->descriptor.initial_data
-                   bytesPerRow:row_bytes];
+  for (uint32_t level = 0; level < descriptor->mip_level_count; ++level) {
+    const void *initial_data = NULL;
+    NSUInteger mip_width;
+    NSUInteger mip_height;
+    NSUInteger row_bytes;
+    NSUInteger bytes_per_image;
+
+    if (texture->initial_data_levels && level < texture->initial_data_level_count) {
+      initial_data = texture->initial_data_levels[level];
+    } else if (level == 0) {
+      initial_data = descriptor->initial_data;
+    }
+    if (!initial_data) continue;
+    if (descriptor->sample_count != 1) {
+      NYBLER_OBJC_RELEASE(mtl_texture);
+      return NYBLER_ERROR_UNSUPPORTED;
+    }
+    mip_width = (NSUInteger)nybler_metal_mip_size(size->width, level);
+    mip_height = (NSUInteger)nybler_metal_mip_size(size->height, level);
+    row_bytes = mip_width * (NSUInteger)bpp;
+    bytes_per_image = row_bytes * mip_height;
+    [mtl_texture replaceRegion:MTLRegionMake2D(0, 0, mip_width, mip_height)
+                   mipmapLevel:level
+                         slice:0
+                     withBytes:initial_data
+                   bytesPerRow:row_bytes
+                 bytesPerImage:bytes_per_image];
   }
 
   NyblerMetalTextureBox *box = [NyblerMetalTextureBox alloc];
@@ -695,6 +783,83 @@ void nybler_metal_destroy_texture(NyblerTexture *texture) {
   if (!texture || !texture->backend) return;
   NYBLER_RELEASE_VOID(texture->backend);
   texture->backend = NULL;
+}
+
+NyblerResult nybler_metal_create_texture_view(
+  NyblerDevice *device,
+  NyblerTextureView *view
+) {
+  if (!device || !view || !view->texture || !view->texture->backend) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  NyblerMetalContextImpl *context = nybler_metal_context(
+    device ? device : view->device);
+  if (!context || !context.device) return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+
+  const NyblerTextureViewDescriptor *descriptor = &view->descriptor;
+  NyblerMetalTextureBox *parent = NYBLER_BORROW_FROM_VOID(
+    NyblerMetalTextureBox *, view->texture->backend);
+  id<MTLTexture> parent_texture = parent.texture;
+  if (!parent_texture) return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+
+  MTLPixelFormat format = nybler_metal_pixel_format(descriptor->format);
+  NSUInteger mip_count = descriptor->mip_level_count
+    ? (NSUInteger)descriptor->mip_level_count
+    : (NSUInteger)(parent_texture.mipmapLevelCount - descriptor->base_mip_level);
+  NSUInteger layer_count = descriptor->array_layer_count
+    ? (NSUInteger)descriptor->array_layer_count
+    : (NSUInteger)(parent_texture.arrayLength - descriptor->base_array_layer);
+  if (format == MTLPixelFormatInvalid ||
+      descriptor->base_mip_level >= parent_texture.mipmapLevelCount ||
+      descriptor->base_array_layer >= parent_texture.arrayLength ||
+      mip_count == 0 || layer_count == 0 ||
+      (NSUInteger)descriptor->base_mip_level + mip_count > parent_texture.mipmapLevelCount ||
+      (NSUInteger)descriptor->base_array_layer + layer_count > parent_texture.arrayLength) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+
+  id<MTLTexture> mtl_view = [parent_texture
+    newTextureViewWithPixelFormat:format
+                      textureType:nybler_metal_texture_type(
+                        descriptor->dimension, (uint32_t)layer_count)
+                           levels:NSMakeRange(descriptor->base_mip_level, mip_count)
+                           slices:NSMakeRange(descriptor->base_array_layer, layer_count)];
+  if (!mtl_view) return NYBLER_ERROR_UNSUPPORTED;
+
+  NyblerMetalTextureViewBox *box = [NyblerMetalTextureViewBox alloc];
+  if (!box) {
+    NYBLER_OBJC_RELEASE(mtl_view);
+    return NYBLER_ERROR_OUT_OF_MEMORY;
+  }
+  box = [box init];
+  if (!box) {
+    NYBLER_OBJC_RELEASE(mtl_view);
+    NYBLER_OBJC_RELEASE(box);
+    return NYBLER_ERROR_OUT_OF_MEMORY;
+  }
+  box.texture = mtl_view;
+  view->backend = NYBLER_RETAIN_TO_VOID(box);
+  NYBLER_OBJC_RELEASE(box);
+  NYBLER_OBJC_RELEASE(mtl_view);
+  return NYBLER_OK;
+}
+
+void nybler_metal_destroy_texture_view(NyblerTextureView *view) {
+  if (!view || !view->backend) return;
+  NYBLER_RELEASE_VOID(view->backend);
+  view->backend = NULL;
+}
+
+NyblerResult nybler_metal_generate_mipmaps(NyblerTexture *texture) {
+  if (!texture || !texture->backend) return NYBLER_ERROR_INVALID_ARGUMENT;
+  NyblerMetalTextureBox *box = NYBLER_BORROW_FROM_VOID(
+    NyblerMetalTextureBox *, texture->backend);
+  id<MTLTexture> mtl_texture = box.texture;
+  if (!mtl_texture) return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+  if (mtl_texture.mipmapLevelCount < 2 || mtl_texture.sampleCount != 1) {
+    return NYBLER_ERROR_UNSUPPORTED;
+  }
+  return NYBLER_OK;
 }
 
 /* ---- Samplers ------------------------------------------------------------ */
@@ -863,13 +1028,17 @@ NyblerResult nybler_metal_create_bind_group(NyblerDevice *device, NyblerBindGrou
         break;
       case NYBLER_BINDING_TYPE_TEXTURE:
       case NYBLER_BINDING_TYPE_STORAGE_TEXTURE:
-        if (!entry->texture || !entry->texture->backend) {
+        if (entry->texture_view && entry->texture_view->backend) {
+          resource.texture = NYBLER_BORROW_FROM_VOID(
+            NyblerMetalTextureViewBox *, entry->texture_view->backend).texture;
+        } else if (entry->texture && entry->texture->backend) {
+          resource.texture = NYBLER_BORROW_FROM_VOID(
+            NyblerMetalTextureBox *, entry->texture->backend).texture;
+        } else {
           NYBLER_OBJC_RELEASE(resource);
           NYBLER_OBJC_RELEASE(box);
           return NYBLER_ERROR_INVALID_ARGUMENT;
         }
-        resource.texture = NYBLER_BORROW_FROM_VOID(
-          NyblerMetalTextureBox *, entry->texture->backend).texture;
         break;
       case NYBLER_BINDING_TYPE_SAMPLER:
       case NYBLER_BINDING_TYPE_COMPARISON_SAMPLER:
@@ -1559,8 +1728,9 @@ static NyblerResult nybler_metal_encode_copy(
       !destination->buffer || !destination->buffer->backend) {
     return NYBLER_ERROR_INVALID_ARGUMENT;
   }
-  if (source->mip_level != 0 || source->origin.z != 0 ||
-      size->depth_or_array_layers != 1 || size->width == 0 || size->height == 0) {
+  if (size->width == 0 || size->height == 0 ||
+      size->depth_or_array_layers == 0 ||
+      nybler_metal_is_depth_format(source->texture->descriptor.format)) {
     return NYBLER_ERROR_UNSUPPORTED;
   }
 
@@ -1573,8 +1743,17 @@ static NyblerResult nybler_metal_encode_copy(
   if (!texture || !destination_gpu || !destination->buffer->data) {
     return NYBLER_ERROR_BACKEND_UNAVAILABLE;
   }
-  if ((uint64_t)source->origin.x + size->width > texture.width ||
-      (uint64_t)source->origin.y + size->height > texture.height) {
+  if (source->mip_level >= texture.mipmapLevelCount ||
+      (uint64_t)source->origin.z + size->depth_or_array_layers >
+        texture.arrayLength) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  NSUInteger mip_width = (NSUInteger)nybler_metal_mip_size(
+    source->texture->descriptor.size.width, source->mip_level);
+  NSUInteger mip_height = (NSUInteger)nybler_metal_mip_size(
+    source->texture->descriptor.size.height, source->mip_level);
+  if ((uint64_t)source->origin.x + size->width > mip_width ||
+      (uint64_t)source->origin.y + size->height > mip_height) {
     return NYBLER_ERROR_INVALID_ARGUMENT;
   }
 
@@ -1582,15 +1761,23 @@ static NyblerResult nybler_metal_encode_copy(
   if (!bpp) return NYBLER_ERROR_UNSUPPORTED;
   NSUInteger row_size = (NSUInteger)size->width * bpp;
   NSUInteger bytes_per_row = destination->bytes_per_row;
-  if (bytes_per_row < row_size) return NYBLER_ERROR_INVALID_ARGUMENT;
-  NSUInteger required = (NSUInteger)(size->height - 1) * bytes_per_row + row_size;
+  NSUInteger rows_per_image = destination->rows_per_image
+    ? (NSUInteger)destination->rows_per_image : (NSUInteger)size->height;
+  if (bytes_per_row < row_size || rows_per_image < size->height) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  NSUInteger required =
+    ((NSUInteger)size->depth_or_array_layers - 1) * rows_per_image * bytes_per_row +
+    ((NSUInteger)size->height - 1) * bytes_per_row + row_size;
   if (destination->offset > destination->buffer->size ||
       (uint64_t)required > destination->buffer->size - destination->offset) {
     return NYBLER_ERROR_INVALID_ARGUMENT;
   }
 
   NSUInteger metal_bytes_per_row = nybler_metal_align_row(bytes_per_row);
-  NSUInteger temporary_length = metal_bytes_per_row * size->height;
+  NSUInteger metal_bytes_per_image = metal_bytes_per_row * size->height;
+  NSUInteger temporary_length =
+    metal_bytes_per_image * size->depth_or_array_layers;
   id<MTLBuffer> temporary = [context.device newBufferWithLength:temporary_length
                                                         options:MTLResourceStorageModeShared];
   if (!temporary) return NYBLER_ERROR_OUT_OF_MEMORY;
@@ -1600,15 +1787,17 @@ static NyblerResult nybler_metal_encode_copy(
     NYBLER_OBJC_RELEASE(temporary);
     return NYBLER_ERROR_BACKEND_UNAVAILABLE;
   }
-  [blit copyFromTexture:texture
-            sourceSlice:0
-            sourceLevel:source->mip_level
-           sourceOrigin:MTLOriginMake(source->origin.x, source->origin.y, 0)
-             sourceSize:MTLSizeMake(size->width, size->height, 1)
-               toBuffer:temporary
-        destinationOffset:0
-   destinationBytesPerRow:metal_bytes_per_row
-  destinationBytesPerImage:metal_bytes_per_row * size->height];
+  for (uint32_t slice = 0; slice < size->depth_or_array_layers; ++slice) {
+    [blit copyFromTexture:texture
+              sourceSlice:(NSUInteger)(source->origin.z + slice)
+              sourceLevel:source->mip_level
+             sourceOrigin:MTLOriginMake(source->origin.x, source->origin.y, 0)
+               sourceSize:MTLSizeMake(size->width, size->height, 1)
+                 toBuffer:temporary
+          destinationOffset:(NSUInteger)slice * metal_bytes_per_image
+     destinationBytesPerRow:metal_bytes_per_row
+    destinationBytesPerImage:metal_bytes_per_image];
+  }
   [blit endEncoding];
 
   NyblerMetalCopyRecord *record = [NyblerMetalCopyRecord alloc];
@@ -1630,6 +1819,8 @@ static NyblerResult nybler_metal_encode_copy(
   record.destination_bytes_per_row = bytes_per_row;
   record.bytes_per_row = row_size;
   record.rows = size->height;
+  record.slices = size->depth_or_array_layers;
+  record.rows_per_image = rows_per_image;
   [pending addObject:record];
 
   NYBLER_OBJC_RELEASE(record);
@@ -1660,12 +1851,16 @@ static NyblerResult nybler_metal_compact_copies(NSMutableArray *pending) {
     const uint8_t *source = (const uint8_t *)record.temporary.contents;
     uint8_t *destination = record.destination_cpu;
     if (!source || !destination) return NYBLER_ERROR_BACKEND_UNAVAILABLE;
-    for (NSUInteger row = 0; row < record.rows; ++row) {
-      memcpy(destination + row * record.destination_bytes_per_row,
-             source + row * record.source_bytes_per_row,
-             record.bytes_per_row);
+    for (NSUInteger slice = 0; slice < record.slices; ++slice) {
+      for (NSUInteger row = 0; row < record.rows; ++row) {
+        NSUInteger dst_row = slice * record.rows_per_image + row;
+        memcpy(destination + dst_row * record.destination_bytes_per_row,
+               source + (slice * record.rows + row) * record.source_bytes_per_row,
+               record.bytes_per_row);
+      }
     }
     NSUInteger compacted =
+      (record.slices - 1) * record.rows_per_image * record.destination_bytes_per_row +
       (record.rows - 1) * record.destination_bytes_per_row + record.bytes_per_row;
     if (record.destination_gpu && record.destination_gpu.contents) {
       memcpy((uint8_t *)record.destination_gpu.contents + record.destination_offset,
@@ -1951,6 +2146,33 @@ NyblerResult nybler_metal_execute(
           result = nybler_metal_encode_copy(
             context, command_buffer, command, context.pending_copies);
           break;
+
+        case NYBLER_COMMAND_GENERATE_MIPMAPS: {
+          NyblerTexture *texture = command->data.generate_mipmaps.texture;
+          if (!texture || !texture->backend) {
+            result = NYBLER_ERROR_INVALID_ARGUMENT;
+            break;
+          }
+          NyblerMetalTextureBox *box = NYBLER_BORROW_FROM_VOID(
+            NyblerMetalTextureBox *, texture->backend);
+          id<MTLTexture> mtl_texture = box.texture;
+          if (!mtl_texture || mtl_texture.mipmapLevelCount < 2 ||
+              mtl_texture.sampleCount != 1) {
+            result = NYBLER_ERROR_UNSUPPORTED;
+            break;
+          }
+          end_compute_encoder();
+          end_encoder();
+          pass_reopened = 1;
+          id<MTLBlitCommandEncoder> blit = [command_buffer blitCommandEncoder];
+          if (!blit) {
+            result = NYBLER_ERROR_BACKEND_UNAVAILABLE;
+            break;
+          }
+          [blit generateMipmapsForTexture:mtl_texture];
+          [blit endEncoding];
+          break;
+        }
 
         case NYBLER_COMMAND_END_RENDER_PASS:
           if (compute_pass_valid) {

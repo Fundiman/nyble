@@ -94,6 +94,19 @@ typedef enum NyblerTextureUsage {
   NYBLER_TEXTURE_USAGE_RENDER_ATTACHMENT = 0x0010
 } NyblerTextureUsage;
 
+/* Additive advanced-resource capabilities. Query them per device; backend
+ * rejections for unsupported bits are normal, portable behavior. */
+typedef enum NyblerCapability {
+  NYBLER_CAPABILITY_TEXTURE_VIEWS = 0x0001,
+  NYBLER_CAPABILITY_MIPMAP_GENERATION = 0x0002,
+  NYBLER_CAPABILITY_MSAA = 0x0004,
+  NYBLER_CAPABILITY_DEPTH_STENCIL = 0x0008,
+  NYBLER_CAPABILITY_TEXTURE_ARRAYS = 0x0010,
+  NYBLER_CAPABILITY_COMPARISON_SAMPLERS = 0x0020,
+  NYBLER_CAPABILITY_PIPELINE_CACHE = 0x0040,
+  NYBLER_CAPABILITY_DESCRIPTOR_POOLING = 0x0080
+} NyblerCapability;
+
 typedef enum NyblerTextureFormat {
   NYBLER_TEXTURE_FORMAT_UNDEFINED = 0,
   NYBLER_TEXTURE_FORMAT_R8_UNORM,
@@ -199,6 +212,7 @@ typedef struct NyblerDevice NyblerDevice;
 typedef struct NyblerShaderModule NyblerShaderModule;
 typedef struct NyblerBuffer NyblerBuffer;
 typedef struct NyblerTexture NyblerTexture;
+typedef struct NyblerTextureView NyblerTextureView;
 typedef struct NyblerSampler NyblerSampler;
 typedef struct NyblerBindGroupLayout NyblerBindGroupLayout;
 typedef struct NyblerBindGroup NyblerBindGroup;
@@ -279,6 +293,40 @@ typedef struct NyblerTextureDescriptor {
   const char *label;
 } NyblerTextureDescriptor;
 
+typedef enum NyblerTextureViewDimension {
+  NYBLER_TEXTURE_VIEW_DIMENSION_2D = 0,
+  NYBLER_TEXTURE_VIEW_DIMENSION_2D_ARRAY,
+  NYBLER_TEXTURE_VIEW_DIMENSION_DEPTH_2D,
+  NYBLER_TEXTURE_VIEW_DIMENSION_DEPTH_2D_ARRAY
+} NyblerTextureViewDimension;
+
+/* A texture view borrows its texture; keep the texture alive until the view
+ * and every command buffer using it are no longer in flight. A zero
+ * mip_level_count or array_layer_count means "all remaining levels/layers". */
+typedef struct NyblerTextureViewDescriptor {
+  NyblerTexture *texture;
+  NyblerTextureFormat format;
+  NyblerTextureViewDimension dimension;
+  uint32_t base_mip_level;
+  uint32_t mip_level_count;
+  uint32_t base_array_layer;
+  uint32_t array_layer_count;
+  const char *label;
+} NyblerTextureViewDescriptor;
+
+/* Additive texture creation. `version` must be 1 and `flags` must be zero.
+ * `mip_data`, when present, points to `mip_level_count` packed image pointers;
+ * each entry supplies that mip's first array layer. Its pointers only need to
+ * remain valid for the duration of the create call. When it is absent, the
+ * base descriptor's `initial_data` fills mip level 0 only. */
+typedef struct NyblerTextureDescriptorEx {
+  uint32_t version;
+  NyblerTextureDescriptor base;
+  const void *const *mip_data;
+  uint32_t mip_data_count;
+  uint32_t flags;
+} NyblerTextureDescriptorEx;
+
 typedef struct NyblerSamplerDescriptor {
   NyblerAddressMode address_mode_u;
   NyblerAddressMode address_mode_v;
@@ -320,6 +368,28 @@ typedef struct NyblerBindGroupDescriptor {
   size_t entry_count;
   const char *label;
 } NyblerBindGroupDescriptor;
+
+/* Additive bind group creation for texture views. `version` must be 1 and
+ * `flags` must be zero. Entries with a texture binding use `texture_view`
+ * instead of the original `texture` field, which lets a group bind a single
+ * mip level, a single array layer, or an array slice. */
+typedef struct NyblerBindGroupEntryEx {
+  uint32_t binding;
+  NyblerBuffer *buffer;
+  uint64_t offset;
+  uint64_t size;
+  NyblerTextureView *texture_view;
+  NyblerSampler *sampler;
+} NyblerBindGroupEntryEx;
+
+typedef struct NyblerBindGroupDescriptorEx {
+  uint32_t version;
+  uint32_t flags;
+  const NyblerBindGroupLayout *layout;
+  const NyblerBindGroupEntryEx *entries;
+  size_t entry_count;
+  const char *label;
+} NyblerBindGroupDescriptorEx;
 
 typedef struct NyblerColorTargetState {
   NyblerTextureFormat format;
@@ -790,6 +860,14 @@ NYBLER_API NyblerResult nybler_shader_compile(
 );
 NYBLER_API void nybler_shader_code_release(uint8_t *code);
 
+/* Advanced-resource capability mask; see NyblerCapability. The per-bit helper
+ * is equivalent to testing the returned mask. */
+NYBLER_API uint32_t nybler_device_get_capabilities(const NyblerDevice *device);
+NYBLER_API int nybler_device_supports_capability(
+  const NyblerDevice *device,
+  NyblerCapability capability
+);
+
 /* Resource objects borrow their device. Release resources before the device. */
 NYBLER_API NyblerResult nybler_device_create_buffer(
   NyblerDevice *device,
@@ -815,7 +893,21 @@ NYBLER_API NyblerResult nybler_device_create_texture(
   const NyblerTextureDescriptor *descriptor,
   NyblerTexture **out_texture
 );
+NYBLER_API NyblerResult nybler_device_create_texture_ex(
+  NyblerDevice *device,
+  const NyblerTextureDescriptorEx *descriptor,
+  NyblerTexture **out_texture
+);
 NYBLER_API void nybler_texture_release(NyblerTexture *texture);
+
+/* Texture views borrow their texture. The view is required for bind groups
+ * that select a mip level or array layer. */
+NYBLER_API NyblerResult nybler_device_create_texture_view(
+  NyblerDevice *device,
+  const NyblerTextureViewDescriptor *descriptor,
+  NyblerTextureView **out_view
+);
+NYBLER_API void nybler_texture_view_release(NyblerTextureView *view);
 
 NYBLER_API NyblerResult nybler_device_create_sampler(
   NyblerDevice *device,
@@ -834,6 +926,11 @@ NYBLER_API void nybler_bind_group_layout_release(NyblerBindGroupLayout *layout);
 NYBLER_API NyblerResult nybler_device_create_bind_group(
   NyblerDevice *device,
   const NyblerBindGroupDescriptor *descriptor,
+  NyblerBindGroup **out_group
+);
+NYBLER_API NyblerResult nybler_device_create_bind_group_ex(
+  NyblerDevice *device,
+  const NyblerBindGroupDescriptorEx *descriptor,
   NyblerBindGroup **out_group
 );
 NYBLER_API void nybler_bind_group_release(NyblerBindGroup *group);
@@ -921,6 +1018,15 @@ NYBLER_API NyblerResult nybler_command_encoder_copy_texture_to_buffer(
   const NyblerImageCopyBuffer *destination,
   const NyblerExtent3D *copy_size
 );
+
+/* Generates successive mip levels by filtering level 0 into levels 1..N-1.
+ * The texture needs at least two levels and both COPY_SRC and COPY_DST usage.
+ * The command must be encoded outside a render or compute pass. */
+NYBLER_API NyblerResult nybler_command_encoder_generate_mipmaps(
+  NyblerCommandEncoder *encoder,
+  NyblerTexture *texture
+);
+
 NYBLER_API void nybler_render_pass_end(NyblerRenderPassEncoder *pass);
 NYBLER_API NyblerResult nybler_command_encoder_finish(
   NyblerCommandEncoder *encoder,

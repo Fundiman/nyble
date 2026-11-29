@@ -1692,6 +1692,7 @@ NyblerResult nybler_mesa_execute(
       case NYBLER_COMMAND_SET_COMPUTE_PIPELINE:
       case NYBLER_COMMAND_SET_COMPUTE_BIND_GROUP:
       case NYBLER_COMMAND_DISPATCH:
+      case NYBLER_COMMAND_GENERATE_MIPMAPS:
         result = NYBLER_ERROR_UNSUPPORTED;
         goto done;
 

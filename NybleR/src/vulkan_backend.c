@@ -44,10 +44,22 @@ typedef struct NyblerVulkanTexture {
   VkDeviceMemory memory;
   VkImageView view;
   VkFormat format;
+  VkImageAspectFlags aspect_mask;
   uint32_t width;
   uint32_t height;
+  uint32_t mip_level_count;
+  uint32_t array_layers;
+  uint32_t sample_count;
   int owns_image; /* 0 for swapchain images */
 } NyblerVulkanTexture;
+
+typedef struct NyblerVulkanTextureView {
+  VkImageView view;
+  VkFormat format;
+  VkImageAspectFlags aspect_mask;
+  uint32_t mip_level_count;
+  uint32_t array_layer_count;
+} NyblerVulkanTextureView;
 
 typedef struct NyblerVulkanSampler {
   VkSampler sampler;
@@ -370,19 +382,80 @@ static NyblerResult nybler_vk_readback_buffer(
 
 static VkFormat nybler_vk_format(NyblerTextureFormat format) {
   switch (format) {
+  case NYBLER_TEXTURE_FORMAT_R8_UNORM: return VK_FORMAT_R8_UNORM;
+  case NYBLER_TEXTURE_FORMAT_RG8_UNORM: return VK_FORMAT_R8G8_UNORM;
   case NYBLER_TEXTURE_FORMAT_RGBA8_UNORM: return VK_FORMAT_R8G8B8A8_UNORM;
   case NYBLER_TEXTURE_FORMAT_BGRA8_UNORM: return VK_FORMAT_B8G8R8A8_UNORM;
+  case NYBLER_TEXTURE_FORMAT_R16_FLOAT: return VK_FORMAT_R16_SFLOAT;
+  case NYBLER_TEXTURE_FORMAT_R32_FLOAT: return VK_FORMAT_R32_SFLOAT;
+  case NYBLER_TEXTURE_FORMAT_RG32_FLOAT: return VK_FORMAT_R32G32_SFLOAT;
+  case NYBLER_TEXTURE_FORMAT_RGBA32_FLOAT: return VK_FORMAT_R32G32B32A32_SFLOAT;
+  case NYBLER_TEXTURE_FORMAT_DEPTH24_PLUS: return VK_FORMAT_D24_UNORM_S8_UINT;
+  case NYBLER_TEXTURE_FORMAT_DEPTH32_FLOAT: return VK_FORMAT_D32_SFLOAT;
   default: return VK_FORMAT_UNDEFINED;
   }
 }
 
 static uint32_t nybler_vk_bytes_per_pixel(VkFormat format) {
   switch (format) {
+  case VK_FORMAT_R8_UNORM:
+    return 1;
+  case VK_FORMAT_R8G8_UNORM:
+  case VK_FORMAT_R16_SFLOAT:
+    return 2;
   case VK_FORMAT_R8G8B8A8_UNORM:
   case VK_FORMAT_B8G8R8A8_UNORM:
+  case VK_FORMAT_R32_SFLOAT:
+  case VK_FORMAT_D24_UNORM_S8_UINT:
+  case VK_FORMAT_D32_SFLOAT:
     return 4;
+  case VK_FORMAT_R32G32_SFLOAT:
+    return 8;
+  case VK_FORMAT_R32G32B32A32_SFLOAT:
+    return 16;
   default:
     return 0;
+  }
+}
+
+static VkImageAspectFlags nybler_vk_aspect(VkFormat format) {
+  if (format == VK_FORMAT_D24_UNORM_S8_UINT ||
+      format == VK_FORMAT_D32_SFLOAT) {
+    return VK_IMAGE_ASPECT_DEPTH_BIT;
+  }
+  return VK_IMAGE_ASPECT_COLOR_BIT;
+}
+
+static int nybler_vk_format_is_blit_filterable(VkFormat format) {
+  switch (format) {
+  case VK_FORMAT_R8_UNORM:
+  case VK_FORMAT_R8G8_UNORM:
+  case VK_FORMAT_R8G8B8A8_UNORM:
+  case VK_FORMAT_B8G8R8A8_UNORM:
+  case VK_FORMAT_R16_SFLOAT:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+static uint32_t nybler_vk_mip_size(uint32_t size, uint32_t level) {
+  return size >> level ? size >> level : 1;
+}
+
+static VkImageViewType nybler_vk_view_type(
+  NyblerTextureViewDimension dimension,
+  uint32_t layer_count
+) {
+  switch (dimension) {
+  case NYBLER_TEXTURE_VIEW_DIMENSION_2D_ARRAY:
+    return layer_count > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+  case NYBLER_TEXTURE_VIEW_DIMENSION_DEPTH_2D_ARRAY:
+    return layer_count > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+  case NYBLER_TEXTURE_VIEW_DIMENSION_DEPTH_2D:
+  case NYBLER_TEXTURE_VIEW_DIMENSION_2D:
+  default:
+    return VK_IMAGE_VIEW_TYPE_2D;
   }
 }
 
@@ -434,11 +507,16 @@ static VkFormat nybler_vk_vertex_format(NyblerVertexFormat format) {
   }
 }
 
-static void nybler_vk_transition_image(
+static void nybler_vk_transition_image_range(
   VkCommandBuffer cmd,
   VkImage image,
   VkImageLayout old_layout,
-  VkImageLayout new_layout
+  VkImageLayout new_layout,
+  VkImageAspectFlags aspect_mask,
+  uint32_t base_mip_level,
+  uint32_t level_count,
+  uint32_t base_array_layer,
+  uint32_t layer_count
 ) {
   VkImageMemoryBarrier barrier;
   VkPipelineStageFlags src_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
@@ -451,11 +529,11 @@ static void nybler_vk_transition_image(
   barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   barrier.image = image;
-  barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-  barrier.subresourceRange.baseMipLevel = 0;
-  barrier.subresourceRange.levelCount = 1;
-  barrier.subresourceRange.baseArrayLayer = 0;
-  barrier.subresourceRange.layerCount = 1;
+  barrier.subresourceRange.aspectMask = aspect_mask;
+  barrier.subresourceRange.baseMipLevel = base_mip_level;
+  barrier.subresourceRange.levelCount = level_count;
+  barrier.subresourceRange.baseArrayLayer = base_array_layer;
+  barrier.subresourceRange.layerCount = layer_count;
 
   if (old_layout == VK_IMAGE_LAYOUT_UNDEFINED && new_layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
     barrier.srcAccessMask = 0;
@@ -482,6 +560,11 @@ static void nybler_vk_transition_image(
     barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     src_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
     dst_stage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  } else if (old_layout == VK_IMAGE_LAYOUT_GENERAL && new_layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
+    barrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    src_stage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dst_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
   } else if (old_layout == VK_IMAGE_LAYOUT_GENERAL && new_layout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) {
     barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     barrier.dstAccessMask = 0;
@@ -505,6 +588,16 @@ static void nybler_vk_transition_image(
   }
 
   vkCmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 0, NULL, 0, NULL, 1, &barrier);
+}
+
+static void nybler_vk_transition_image(
+  VkCommandBuffer cmd,
+  VkImage image,
+  VkImageLayout old_layout,
+  VkImageLayout new_layout
+) {
+  nybler_vk_transition_image_range(
+    cmd, image, old_layout, new_layout, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
 }
 
 static void nybler_vk_destroy_swapchain(NyblerVulkanContext *context) {
@@ -1110,177 +1203,245 @@ NyblerResult nybler_vulkan_write_buffer(NyblerBuffer *buffer, uint64_t offset, c
   return nybler_vk_upload_buffer(context, vkbuf, data, size, (VkDeviceSize)offset);
 }
 
+static VkSampleCountFlagBits nybler_vk_sample_count(uint32_t sample_count) {
+  return sample_count == 4 ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT;
+}
+
+static VkImageUsageFlags nybler_vk_image_usage(uint32_t usage, int depth) {
+  VkImageUsageFlags flags = 0;
+
+  if (usage & NYBLER_TEXTURE_USAGE_COPY_SRC) flags |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+  if (usage & NYBLER_TEXTURE_USAGE_COPY_DST) flags |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  if (usage & (NYBLER_TEXTURE_USAGE_TEXTURE_BINDING |
+               NYBLER_TEXTURE_USAGE_STORAGE_BINDING)) {
+    flags |= VK_IMAGE_USAGE_SAMPLED_BIT;
+  }
+  if (usage & NYBLER_TEXTURE_USAGE_STORAGE_BINDING) {
+    flags |= VK_IMAGE_USAGE_STORAGE_BIT;
+  }
+  if (usage & NYBLER_TEXTURE_USAGE_RENDER_ATTACHMENT) {
+    flags |= depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+                   : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+  }
+  return flags;
+}
+
+static void nybler_vk_destroy_texture_object(
+  NyblerVulkanContext *context,
+  NyblerVulkanTexture *vktex
+) {
+  if (!vktex) return;
+  if (context && vktex->owns_image) {
+    if (vktex->view) vkDestroyImageView(context->device, vktex->view, NULL);
+    if (vktex->image) vkDestroyImage(context->device, vktex->image, NULL);
+    if (vktex->memory) vkFreeMemory(context->device, vktex->memory, NULL);
+  }
+  free(vktex);
+}
+
+static NyblerResult nybler_vk_create_image_view(
+  NyblerVulkanContext *context,
+  VkImage image,
+  VkFormat format,
+  VkImageViewType view_type,
+  VkImageAspectFlags aspect_mask,
+  uint32_t base_mip_level,
+  uint32_t level_count,
+  uint32_t base_array_layer,
+  uint32_t layer_count,
+  VkImageView *out_view
+) {
+  VkImageViewCreateInfo view_info;
+  VkResult vr;
+
+  if (!context || !image || !out_view || !level_count || !layer_count) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  memset(&view_info, 0, sizeof(view_info));
+  view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+  view_info.image = image;
+  view_info.viewType = view_type;
+  view_info.format = format;
+  view_info.subresourceRange.aspectMask = aspect_mask;
+  view_info.subresourceRange.baseMipLevel = base_mip_level;
+  view_info.subresourceRange.levelCount = level_count;
+  view_info.subresourceRange.baseArrayLayer = base_array_layer;
+  view_info.subresourceRange.layerCount = layer_count;
+  vr = vkCreateImageView(context->device, &view_info, NULL, out_view);
+  return vr == VK_SUCCESS ? NYBLER_OK : nybler_vk_result(vr);
+}
+
 NyblerResult nybler_vulkan_create_texture(NyblerDevice *device, NyblerTexture *texture) {
   NyblerVulkanContext *context = nybler_vk_context(device);
   NyblerVulkanTexture *vktex;
+  const NyblerTextureDescriptor *descriptor;
   VkFormat format;
+  VkImageAspectFlags aspect;
   VkImageCreateInfo image_info;
   VkMemoryRequirements requirements;
   VkMemoryAllocateInfo alloc_info;
-  VkImageViewCreateInfo view_info;
   VkResult vr;
   NyblerResult result;
+  VkImageViewType default_view_type;
+  uint32_t level;
 
   if (!device || !texture) return NYBLER_ERROR_INVALID_ARGUMENT;
   if (!context) return NYBLER_ERROR_BACKEND_UNAVAILABLE;
-
-  format = nybler_vk_format(texture->descriptor.format);
+  descriptor = &texture->descriptor;
+  format = nybler_vk_format(descriptor->format);
   if (format == VK_FORMAT_UNDEFINED) return NYBLER_ERROR_UNSUPPORTED;
-  if (texture->descriptor.size.depth_or_array_layers != 1 ||
-      texture->descriptor.mip_level_count != 1 ||
-      texture->descriptor.sample_count != 1) {
+  if (!descriptor->mip_level_count || !descriptor->size.depth_or_array_layers) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  if (descriptor->sample_count != 1 && descriptor->sample_count != 4) {
+    return NYBLER_ERROR_UNSUPPORTED;
+  }
+  if (descriptor->sample_count == 4 && descriptor->mip_level_count != 1) {
     return NYBLER_ERROR_UNSUPPORTED;
   }
 
+  aspect = nybler_vk_aspect(format);
   vktex = (NyblerVulkanTexture *)calloc(1, sizeof(*vktex));
   if (!vktex) return NYBLER_ERROR_OUT_OF_MEMORY;
   vktex->format = format;
-  vktex->width = texture->descriptor.size.width;
-  vktex->height = texture->descriptor.size.height;
+  vktex->aspect_mask = aspect;
+  vktex->width = descriptor->size.width;
+  vktex->height = descriptor->size.height;
+  vktex->mip_level_count = descriptor->mip_level_count;
+  vktex->array_layers = descriptor->size.depth_or_array_layers;
+  vktex->sample_count = descriptor->sample_count;
   vktex->owns_image = 1;
 
   memset(&image_info, 0, sizeof(image_info));
   image_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
   image_info.imageType = VK_IMAGE_TYPE_2D;
   image_info.format = format;
-  image_info.extent.width = texture->descriptor.size.width ? texture->descriptor.size.width : 1;
-  image_info.extent.height = texture->descriptor.size.height ? texture->descriptor.size.height : 1;
+  image_info.extent.width = descriptor->size.width ? descriptor->size.width : 1;
+  image_info.extent.height = descriptor->size.height ? descriptor->size.height : 1;
   image_info.extent.depth = 1;
-  image_info.mipLevels = 1;
-  image_info.arrayLayers = 1;
-  image_info.samples = VK_SAMPLE_COUNT_1_BIT;
+  image_info.mipLevels = vktex->mip_level_count;
+  image_info.arrayLayers = vktex->array_layers;
+  image_info.samples = nybler_vk_sample_count(vktex->sample_count);
   image_info.tiling = VK_IMAGE_TILING_OPTIMAL;
-  image_info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                     VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+  image_info.usage = nybler_vk_image_usage(descriptor->usage, aspect != VK_IMAGE_ASPECT_COLOR_BIT);
   image_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   image_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
   vr = vkCreateImage(context->device, &image_info, NULL, &vktex->image);
-  if (vr != VK_SUCCESS) { free(vktex); return nybler_vk_result(vr); }
+  if (vr != VK_SUCCESS) {
+    result = nybler_vk_result(vr);
+    goto fail;
+  }
 
   vkGetImageMemoryRequirements(context->device, vktex->image, &requirements);
   memset(&alloc_info, 0, sizeof(alloc_info));
   alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
   alloc_info.allocationSize = requirements.size;
-  if (!nybler_vk_find_memory_type(context, requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &alloc_info.memoryTypeIndex)) {
-    vkDestroyImage(context->device, vktex->image, NULL);
-    free(vktex);
-    return NYBLER_ERROR_UNSUPPORTED;
+  if (!nybler_vk_find_memory_type(context, requirements.memoryTypeBits,
+                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                 &alloc_info.memoryTypeIndex)) {
+    result = NYBLER_ERROR_UNSUPPORTED;
+    goto fail;
   }
   vr = vkAllocateMemory(context->device, &alloc_info, NULL, &vktex->memory);
-  if (vr != VK_SUCCESS) { vkDestroyImage(context->device, vktex->image, NULL); free(vktex); return nybler_vk_result(vr); }
+  if (vr != VK_SUCCESS) {
+    result = nybler_vk_result(vr);
+    goto fail;
+  }
   vr = vkBindImageMemory(context->device, vktex->image, vktex->memory, 0);
   if (vr != VK_SUCCESS) {
-    vkFreeMemory(context->device, vktex->memory, NULL);
-    vkDestroyImage(context->device, vktex->image, NULL);
-    free(vktex);
-    return nybler_vk_result(vr);
+    result = nybler_vk_result(vr);
+    goto fail;
   }
 
-  memset(&view_info, 0, sizeof(view_info));
-  view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-  view_info.image = vktex->image;
-  view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
-  view_info.format = format;
-  view_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-  view_info.subresourceRange.baseMipLevel = 0;
-  view_info.subresourceRange.levelCount = 1;
-  view_info.subresourceRange.baseArrayLayer = 0;
-  view_info.subresourceRange.layerCount = 1;
-  vr = vkCreateImageView(context->device, &view_info, NULL, &vktex->view);
-  if (vr != VK_SUCCESS) {
-    vkFreeMemory(context->device, vktex->memory, NULL);
-    vkDestroyImage(context->device, vktex->image, NULL);
-    free(vktex);
-    return nybler_vk_result(vr);
-  }
+  default_view_type = vktex->array_layers > 1
+    ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+  result = nybler_vk_create_image_view(
+    context, vktex->image, format, default_view_type, aspect,
+    0, vktex->mip_level_count, 0, vktex->array_layers, &vktex->view);
+  if (result != NYBLER_OK) goto fail;
 
-  /* Initial layout to GENERAL; upload initial data if present. */
   {
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     result = nybler_vk_begin_single_use(context, &cmd);
-    if (result != NYBLER_OK) {
-      vkDestroyImageView(context->device, vktex->view, NULL);
-      vkFreeMemory(context->device, vktex->memory, NULL);
-      vkDestroyImage(context->device, vktex->image, NULL);
-      free(vktex);
-      return result;
-    }
-    nybler_vk_transition_image(cmd, vktex->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+    if (result != NYBLER_OK) goto fail;
+    nybler_vk_transition_image_range(
+      cmd, vktex->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+      aspect, 0, vktex->mip_level_count, 0, vktex->array_layers);
     result = nybler_vk_submit_and_wait(context, cmd);
-    if (result != NYBLER_OK) {
-      vkDestroyImageView(context->device, vktex->view, NULL);
-      vkFreeMemory(context->device, vktex->memory, NULL);
-      vkDestroyImage(context->device, vktex->image, NULL);
-      free(vktex);
-      return result;
-    }
+    if (result != NYBLER_OK) goto fail;
   }
 
-  if (texture->descriptor.initial_data) {
-    size_t bpp = nybler_vk_bytes_per_pixel(format);
-    size_t data_size = (size_t)vktex->width * (size_t)vktex->height * bpp;
+  for (level = 0; level < vktex->mip_level_count; ++level) {
+    const void *initial_data = NULL;
     NyblerVulkanBuffer staging;
     void *mapped = NULL;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     VkBufferImageCopy region;
+    uint32_t mip_width = nybler_vk_mip_size(vktex->width, level);
+    uint32_t mip_height = nybler_vk_mip_size(vktex->height, level);
+    size_t bpp = nybler_vk_bytes_per_pixel(format);
+    size_t data_size;
+
+    if (texture->initial_data_levels && level < texture->initial_data_level_count) {
+      initial_data = texture->initial_data_levels[level];
+    } else if (level == 0) {
+      initial_data = descriptor->initial_data;
+    }
+    if (!initial_data) continue;
+    if (!bpp || descriptor->sample_count != 1) {
+      result = NYBLER_ERROR_UNSUPPORTED;
+      goto fail;
+    }
+    data_size = (size_t)mip_width * (size_t)mip_height * bpp;
 
     memset(&staging, 0, sizeof(staging));
     result = nybler_vk_create_buffer_object(
       context, (VkDeviceSize)data_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &staging);
-    if (result != NYBLER_OK) {
-      vkDestroyImageView(context->device, vktex->view, NULL);
-      vkFreeMemory(context->device, vktex->memory, NULL);
-      vkDestroyImage(context->device, vktex->image, NULL);
-      free(vktex);
-      return result;
-    }
+      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+      &staging);
+    if (result != NYBLER_OK) goto fail;
     vr = vkMapMemory(context->device, staging.memory, 0, (VkDeviceSize)data_size, 0, &mapped);
     if (vr != VK_SUCCESS) {
       nybler_vk_destroy_buffer_object(context, &staging);
-      vkDestroyImageView(context->device, vktex->view, NULL);
-      vkFreeMemory(context->device, vktex->memory, NULL);
-      vkDestroyImage(context->device, vktex->image, NULL);
-      free(vktex);
-      return nybler_vk_result(vr);
+      result = nybler_vk_result(vr);
+      goto fail;
     }
-    memcpy(mapped, texture->descriptor.initial_data, data_size);
+    memcpy(mapped, initial_data, data_size);
     vkUnmapMemory(context->device, staging.memory);
 
     result = nybler_vk_begin_single_use(context, &cmd);
     if (result != NYBLER_OK) {
       nybler_vk_destroy_buffer_object(context, &staging);
-      vkDestroyImageView(context->device, vktex->view, NULL);
-      vkFreeMemory(context->device, vktex->memory, NULL);
-      vkDestroyImage(context->device, vktex->image, NULL);
-      free(vktex);
-      return result;
+      goto fail;
     }
-    nybler_vk_transition_image(cmd, vktex->image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    nybler_vk_transition_image_range(
+      cmd, vktex->image, VK_IMAGE_LAYOUT_GENERAL,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, aspect, level, 1, 0, 1);
     memset(&region, 0, sizeof(region));
-    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    region.imageSubresource.mipLevel = 0;
+    region.imageSubresource.aspectMask = aspect;
+    region.imageSubresource.mipLevel = level;
     region.imageSubresource.baseArrayLayer = 0;
     region.imageSubresource.layerCount = 1;
-    region.imageExtent.width = vktex->width;
-    region.imageExtent.height = vktex->height;
+    region.imageExtent.width = mip_width;
+    region.imageExtent.height = mip_height;
     region.imageExtent.depth = 1;
-    vkCmdCopyBufferToImage(cmd, staging.buffer, vktex->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-    nybler_vk_transition_image(cmd, vktex->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+    vkCmdCopyBufferToImage(cmd, staging.buffer, vktex->image,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    nybler_vk_transition_image_range(
+      cmd, vktex->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      VK_IMAGE_LAYOUT_GENERAL, aspect, level, 1, 0, 1);
     result = nybler_vk_submit_and_wait(context, cmd);
     nybler_vk_destroy_buffer_object(context, &staging);
-    if (result != NYBLER_OK) {
-      vkDestroyImageView(context->device, vktex->view, NULL);
-      vkFreeMemory(context->device, vktex->memory, NULL);
-      vkDestroyImage(context->device, vktex->image, NULL);
-      free(vktex);
-      return result;
-    }
+    if (result != NYBLER_OK) goto fail;
   }
 
   texture->backend = vktex;
   return NYBLER_OK;
+
+fail:
+  nybler_vk_destroy_texture_object(context, vktex);
+  return result;
 }
 
 void nybler_vulkan_destroy_texture(NyblerTexture *texture) {
@@ -1289,15 +1450,92 @@ void nybler_vulkan_destroy_texture(NyblerTexture *texture) {
   if (!texture || !texture->backend) return;
   context = nybler_vk_context(texture->device);
   vktex = (NyblerVulkanTexture *)texture->backend;
-  if (context && vktex) {
-    if (vktex->view) vkDestroyImageView(context->device, vktex->view, NULL);
-    if (vktex->owns_image) {
-      if (vktex->image) vkDestroyImage(context->device, vktex->image, NULL);
-      if (vktex->memory) vkFreeMemory(context->device, vktex->memory, NULL);
-    }
-  }
-  free(vktex);
+  nybler_vk_destroy_texture_object(context, vktex);
   texture->backend = NULL;
+}
+
+NyblerResult nybler_vulkan_create_texture_view(
+  NyblerDevice *device,
+  NyblerTextureView *view
+) {
+  NyblerVulkanContext *context = nybler_vk_context(device);
+  NyblerVulkanTexture *vktex;
+  NyblerVulkanTextureView *vkview;
+  const NyblerTextureViewDescriptor *descriptor;
+  VkFormat format;
+  VkImageAspectFlags aspect;
+  uint32_t mip_count;
+  uint32_t layer_count;
+  NyblerResult result;
+
+  if (!device || !view || !view->texture) return NYBLER_ERROR_INVALID_ARGUMENT;
+  if (!context) return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+  vktex = (NyblerVulkanTexture *)view->texture->backend;
+  if (!vktex) return NYBLER_ERROR_UNSUPPORTED;
+  descriptor = &view->descriptor;
+  format = nybler_vk_format(descriptor->format);
+  if (format != vktex->format) return NYBLER_ERROR_UNSUPPORTED;
+  aspect = nybler_vk_aspect(format);
+  if (descriptor->base_mip_level >= vktex->mip_level_count ||
+      descriptor->base_array_layer >= vktex->array_layers) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  mip_count = descriptor->mip_level_count
+    ? descriptor->mip_level_count
+    : vktex->mip_level_count - descriptor->base_mip_level;
+  layer_count = descriptor->array_layer_count
+    ? descriptor->array_layer_count
+    : vktex->array_layers - descriptor->base_array_layer;
+  if (descriptor->base_mip_level + mip_count > vktex->mip_level_count ||
+      descriptor->base_array_layer + layer_count > vktex->array_layers) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+
+  vkview = (NyblerVulkanTextureView *)calloc(1, sizeof(*vkview));
+  if (!vkview) return NYBLER_ERROR_OUT_OF_MEMORY;
+  result = nybler_vk_create_image_view(
+    context, vktex->image, format,
+    nybler_vk_view_type(descriptor->dimension, layer_count), aspect,
+    descriptor->base_mip_level, mip_count,
+    descriptor->base_array_layer, layer_count, &vkview->view);
+  if (result != NYBLER_OK) {
+    free(vkview);
+    return result;
+  }
+  vkview->format = format;
+  vkview->aspect_mask = aspect;
+  vkview->mip_level_count = mip_count;
+  vkview->array_layer_count = layer_count;
+  view->backend = vkview;
+  return NYBLER_OK;
+}
+
+void nybler_vulkan_destroy_texture_view(NyblerTextureView *view) {
+  NyblerVulkanContext *context;
+  NyblerVulkanTextureView *vkview;
+  if (!view || !view->backend) return;
+  context = nybler_vk_context(view->device);
+  vkview = (NyblerVulkanTextureView *)view->backend;
+  if (context && vkview->view) {
+    vkDestroyImageView(context->device, vkview->view, NULL);
+  }
+  free(vkview);
+  view->backend = NULL;
+}
+
+NyblerResult nybler_vulkan_generate_mipmaps(NyblerTexture *texture) {
+  NyblerVulkanContext *context;
+  NyblerVulkanTexture *vktex;
+
+  if (!texture) return NYBLER_ERROR_INVALID_ARGUMENT;
+  context = nybler_vk_context(texture->device);
+  vktex = (NyblerVulkanTexture *)texture->backend;
+  if (!context || !vktex) return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+  if (vktex->mip_level_count < 2 || vktex->sample_count != 1 ||
+      !nybler_vk_format_is_blit_filterable(vktex->format)) {
+    return NYBLER_ERROR_UNSUPPORTED;
+  }
+  return NYBLER_OK;
 }
 
 NyblerResult nybler_vulkan_create_sampler(NyblerDevice *device, NyblerSampler *sampler) {
@@ -1321,7 +1559,9 @@ NyblerResult nybler_vulkan_create_sampler(NyblerDevice *device, NyblerSampler *s
   info.addressModeV = nybler_vk_address_mode(sampler->descriptor.address_mode_v);
   info.addressModeW = nybler_vk_address_mode(sampler->descriptor.address_mode_w);
   info.maxAnisotropy = 1.0f;
-  info.maxLod = 1.0f;
+  info.minLod = sampler->descriptor.lod_min_clamp;
+  info.maxLod = sampler->descriptor.lod_max_clamp > sampler->descriptor.lod_min_clamp
+    ? sampler->descriptor.lod_max_clamp : 1000.0f;
   info.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
   if (sampler->descriptor.compare != NYBLER_COMPARE_FUNCTION_NONE) {
     info.compareEnable = VK_TRUE;
@@ -1488,8 +1728,12 @@ NyblerResult nybler_vulkan_create_bind_group(NyblerDevice *device, NyblerBindGro
         writes[i].pBufferInfo = &buffer_infos[i];
       } else if (e->binding_type == NYBLER_BINDING_TYPE_TEXTURE ||
                  e->binding_type == NYBLER_BINDING_TYPE_STORAGE_TEXTURE) {
-        NyblerVulkanTexture *tex = e->texture ? (NyblerVulkanTexture *)e->texture->backend : NULL;
-        image_infos[i].imageView = tex ? tex->view : VK_NULL_HANDLE;
+        NyblerVulkanTextureView *tex_view = e->texture_view
+          ? (NyblerVulkanTextureView *)e->texture_view->backend : NULL;
+        NyblerVulkanTexture *tex = !tex_view && e->texture
+          ? (NyblerVulkanTexture *)e->texture->backend : NULL;
+        image_infos[i].imageView = tex_view ? tex_view->view
+          : (tex ? tex->view : VK_NULL_HANDLE);
         image_infos[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         writes[i].pImageInfo = &image_infos[i];
       } else if (e->binding_type == NYBLER_BINDING_TYPE_SAMPLER ||
@@ -2191,23 +2435,30 @@ NyblerResult nybler_vulkan_execute(NyblerDevice *device, size_t command_count, N
         VkBufferImageCopy region;
         void *mapped = NULL;
         uint32_t row;
+        uint32_t layer;
 
         if (in_render_pass || in_compute_pass) { result = NYBLER_ERROR_INVALID_ARGUMENT; goto done; }
         if (!vktex || !vkdst) { result = NYBLER_ERROR_UNSUPPORTED; goto done; }
         bpp = nybler_vk_bytes_per_pixel(vktex->format);
         if (bpp == 0) { result = NYBLER_ERROR_UNSUPPORTED; goto done; }
-        staging_size = (VkDeviceSize)size.width * size.height * bpp;
+        staging_size = (VkDeviceSize)size.width * size.height *
+          size.depth_or_array_layers * bpp;
         memset(&staging, 0, sizeof(staging));
         result = nybler_vk_create_buffer_object(context, staging_size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &staging);
         if (result != NYBLER_OK) goto done;
 
-        nybler_vk_transition_image(cmd, vktex->image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        nybler_vk_transition_image_range(
+          cmd, vktex->image, VK_IMAGE_LAYOUT_GENERAL,
+          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vktex->aspect_mask,
+          command->data.copy_texture_to_buffer.source.mip_level, 1,
+          command->data.copy_texture_to_buffer.source.origin.z,
+          size.depth_or_array_layers);
         memset(&region, 0, sizeof(region));
-        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.aspectMask = vktex->aspect_mask;
         region.imageSubresource.mipLevel = command->data.copy_texture_to_buffer.source.mip_level;
-        region.imageSubresource.baseArrayLayer = 0;
-        region.imageSubresource.layerCount = 1;
+        region.imageSubresource.baseArrayLayer = command->data.copy_texture_to_buffer.source.origin.z;
+        region.imageSubresource.layerCount = size.depth_or_array_layers;
         region.imageOffset.x = (int32_t)command->data.copy_texture_to_buffer.source.origin.x;
         region.imageOffset.y = (int32_t)command->data.copy_texture_to_buffer.source.origin.y;
         region.imageOffset.z = 0;
@@ -2215,7 +2466,12 @@ NyblerResult nybler_vulkan_execute(NyblerDevice *device, size_t command_count, N
         region.imageExtent.height = size.height;
         region.imageExtent.depth = 1;
         vkCmdCopyImageToBuffer(cmd, vktex->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, staging.buffer, 1, &region);
-        nybler_vk_transition_image(cmd, vktex->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+        nybler_vk_transition_image_range(
+          cmd, vktex->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+          VK_IMAGE_LAYOUT_GENERAL, vktex->aspect_mask,
+          command->data.copy_texture_to_buffer.source.mip_level, 1,
+          command->data.copy_texture_to_buffer.source.origin.z,
+          size.depth_or_array_layers);
 
         /* Submit to make staging readable, then copy to CPU buffer. */
         result = nybler_vk_submit_and_wait(context, cmd);
@@ -2223,13 +2479,21 @@ NyblerResult nybler_vulkan_execute(NyblerDevice *device, size_t command_count, N
         if (result != NYBLER_OK) { nybler_vk_destroy_buffer_object(context, &staging); goto done; }
         vr = vkMapMemory(context->device, staging.memory, 0, staging_size, 0, &mapped);
         if (vr != VK_SUCCESS) { nybler_vk_destroy_buffer_object(context, &staging); result = nybler_vk_result(vr); goto done; }
-        for (row = 0; row < size.height; ++row) {
-          size_t dst_off = (size_t)command->data.copy_texture_to_buffer.destination.offset +
-                           (size_t)row * command->data.copy_texture_to_buffer.destination.bytes_per_row;
-          size_t src_off = (size_t)row * size.width * bpp;
-          size_t row_bytes = (size_t)size.width * bpp;
-          if (dst_off + row_bytes <= dst_buf->size) {
-            memcpy(dst_buf->data + dst_off, (uint8_t *)mapped + src_off, row_bytes);
+        for (layer = 0; layer < size.depth_or_array_layers; ++layer) {
+          uint64_t rows_per_image =
+            command->data.copy_texture_to_buffer.destination.rows_per_image
+              ? command->data.copy_texture_to_buffer.destination.rows_per_image
+              : size.height;
+          for (row = 0; row < size.height; ++row) {
+            size_t dst_off = (size_t)command->data.copy_texture_to_buffer.destination.offset +
+                             (size_t)layer * (size_t)rows_per_image *
+                               command->data.copy_texture_to_buffer.destination.bytes_per_row +
+                             (size_t)row * command->data.copy_texture_to_buffer.destination.bytes_per_row;
+            size_t src_off = ((size_t)layer * size.height + row) * size.width * bpp;
+            size_t row_bytes = (size_t)size.width * bpp;
+            if (dst_off + row_bytes <= dst_buf->size) {
+              memcpy(dst_buf->data + dst_off, (uint8_t *)mapped + src_off, row_bytes);
+            }
           }
         }
         vkUnmapMemory(context->device, staging.memory);
@@ -2238,6 +2502,68 @@ NyblerResult nybler_vulkan_execute(NyblerDevice *device, size_t command_count, N
         /* Start a fresh command buffer for remaining commands. */
         result = nybler_vk_begin_single_use(context, &cmd);
         if (result != NYBLER_OK) goto done;
+        break;
+      }
+      case NYBLER_COMMAND_GENERATE_MIPMAPS: {
+        NyblerTexture *texture = command->data.generate_mipmaps.texture;
+        NyblerVulkanTexture *vktex = texture
+          ? (NyblerVulkanTexture *)texture->backend : NULL;
+        uint32_t level;
+        VkImageBlit blit;
+
+        if (in_render_pass || in_compute_pass) {
+          result = NYBLER_ERROR_INVALID_ARGUMENT; goto done;
+        }
+        if (!vktex) { result = NYBLER_ERROR_UNSUPPORTED; goto done; }
+        if (vktex->mip_level_count < 2 || vktex->sample_count != 1 ||
+            !nybler_vk_format_is_blit_filterable(vktex->format)) {
+          result = NYBLER_ERROR_UNSUPPORTED; goto done;
+        }
+
+        nybler_vk_transition_image_range(
+          cmd, vktex->image, VK_IMAGE_LAYOUT_GENERAL,
+          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vktex->aspect_mask,
+          0, 1, 0, vktex->array_layers);
+        for (level = 1; level < vktex->mip_level_count; ++level) {
+          nybler_vk_transition_image_range(
+            cmd, vktex->image, VK_IMAGE_LAYOUT_GENERAL,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, vktex->aspect_mask,
+            level, 1, 0, vktex->array_layers);
+
+          memset(&blit, 0, sizeof(blit));
+          blit.srcSubresource.aspectMask = vktex->aspect_mask;
+          blit.srcSubresource.mipLevel = level - 1;
+          blit.srcSubresource.baseArrayLayer = 0;
+          blit.srcSubresource.layerCount = vktex->array_layers;
+          blit.dstSubresource.aspectMask = vktex->aspect_mask;
+          blit.dstSubresource.mipLevel = level;
+          blit.dstSubresource.baseArrayLayer = 0;
+          blit.dstSubresource.layerCount = vktex->array_layers;
+          blit.srcOffsets[0].x = 0;
+          blit.srcOffsets[0].y = 0;
+          blit.srcOffsets[0].z = 0;
+          blit.srcOffsets[1].x = (int32_t)nybler_vk_mip_size(vktex->width, level - 1);
+          blit.srcOffsets[1].y = (int32_t)nybler_vk_mip_size(vktex->height, level - 1);
+          blit.srcOffsets[1].z = 1;
+          blit.dstOffsets[0].x = 0;
+          blit.dstOffsets[0].y = 0;
+          blit.dstOffsets[0].z = 0;
+          blit.dstOffsets[1].x = (int32_t)nybler_vk_mip_size(vktex->width, level);
+          blit.dstOffsets[1].y = (int32_t)nybler_vk_mip_size(vktex->height, level);
+          blit.dstOffsets[1].z = 1;
+          vkCmdBlitImage(cmd, vktex->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            vktex->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
+            VK_FILTER_LINEAR);
+
+          nybler_vk_transition_image_range(
+            cmd, vktex->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMAGE_LAYOUT_GENERAL, vktex->aspect_mask,
+            level, 1, 0, vktex->array_layers);
+        }
+        nybler_vk_transition_image_range(
+          cmd, vktex->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+          VK_IMAGE_LAYOUT_GENERAL, vktex->aspect_mask,
+          0, 1, 0, vktex->array_layers);
         break;
       }
       default:
@@ -2290,8 +2616,12 @@ NyblerResult nybler_vulkan_surface_current_texture(NyblerSurface *surface, Nyble
       vktex->image = context->swapchain.images[context->swapchain.current_image];
       vktex->view = context->swapchain.views[context->swapchain.current_image];
       vktex->format = context->swapchain.format;
+      vktex->aspect_mask = VK_IMAGE_ASPECT_COLOR_BIT;
       vktex->width = context->swapchain.extent.width;
       vktex->height = context->swapchain.extent.height;
+      vktex->mip_level_count = 1;
+      vktex->array_layers = 1;
+      vktex->sample_count = 1;
     }
   } else {
     vktex = (NyblerVulkanTexture *)calloc(1, sizeof(*vktex));
@@ -2299,8 +2629,12 @@ NyblerResult nybler_vulkan_surface_current_texture(NyblerSurface *surface, Nyble
     vktex->image = context->swapchain.images[context->swapchain.current_image];
     vktex->view = context->swapchain.views[context->swapchain.current_image];
     vktex->format = context->swapchain.format;
+    vktex->aspect_mask = VK_IMAGE_ASPECT_COLOR_BIT;
     vktex->width = context->swapchain.extent.width;
     vktex->height = context->swapchain.extent.height;
+    vktex->mip_level_count = 1;
+    vktex->array_layers = 1;
+    vktex->sample_count = 1;
     vktex->owns_image = 0;
     texture->backend = vktex;
   }

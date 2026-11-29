@@ -61,6 +61,24 @@ void nybler_metal_destroy_texture(NyblerTexture *texture) {
   (void)texture;
 }
 
+NyblerResult nybler_metal_create_texture_view(
+  NyblerDevice *device,
+  NyblerTextureView *view
+) {
+  (void)device;
+  (void)view;
+  return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+}
+
+void nybler_metal_destroy_texture_view(NyblerTextureView *view) {
+  (void)view;
+}
+
+NyblerResult nybler_metal_generate_mipmaps(NyblerTexture *texture) {
+  (void)texture;
+  return NYBLER_ERROR_BACKEND_UNAVAILABLE;
+}
+
 NyblerResult nybler_metal_create_sampler(
   NyblerDevice *device,
   NyblerSampler *sampler

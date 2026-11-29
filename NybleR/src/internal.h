@@ -55,6 +55,17 @@ struct NyblerBuffer {
 struct NyblerTexture {
   NyblerDevice *device;
   NyblerTextureDescriptor descriptor;
+  /* Borrowed only during creation; backends consume it synchronously. */
+  const void *const *initial_data_levels;
+  uint32_t initial_data_level_count;
+  char *label;
+  void *backend;
+};
+
+struct NyblerTextureView {
+  NyblerDevice *device;
+  NyblerTexture *texture;
+  NyblerTextureViewDescriptor descriptor;
   char *label;
   void *backend;
 };
@@ -80,6 +91,7 @@ typedef struct NyblerBindGroupEntryStorage {
   uint64_t offset;
   uint64_t size;
   NyblerTexture *texture;
+  NyblerTextureView *texture_view;
   NyblerSampler *sampler;
   NyblerBindingType binding_type;
 } NyblerBindGroupEntryStorage;
@@ -154,7 +166,8 @@ typedef enum NyblerCommandKind {
   NYBLER_COMMAND_SET_COMPUTE_PIPELINE,
   NYBLER_COMMAND_SET_COMPUTE_BIND_GROUP,
   NYBLER_COMMAND_DISPATCH,
-  NYBLER_COMMAND_COPY_BUFFER_TO_BUFFER
+  NYBLER_COMMAND_COPY_BUFFER_TO_BUFFER,
+  NYBLER_COMMAND_GENERATE_MIPMAPS
 } NyblerCommandKind;
 
 typedef struct NyblerCommand {
@@ -210,6 +223,9 @@ typedef struct NyblerCommand {
       uint64_t destination_offset;
       uint64_t size;
     } copy_buffer_to_buffer;
+    struct {
+      NyblerTexture *texture;
+    } generate_mipmaps;
   } data;
 } NyblerCommand;
 

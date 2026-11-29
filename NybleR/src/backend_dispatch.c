@@ -191,6 +191,28 @@ NyblerResult nybler_backend_create_texture(
 
   if (!device || !texture) return NYBLER_ERROR_INVALID_ARGUMENT;
 
+  {
+    const uint32_t capabilities = nybler_backend_get_capabilities(device);
+    const NyblerTextureDescriptor *descriptor = &texture->descriptor;
+    if (descriptor->mip_level_count > 1 &&
+        !(capabilities & NYBLER_CAPABILITY_MIPMAP_GENERATION)) {
+      return NYBLER_ERROR_UNSUPPORTED;
+    }
+    if (descriptor->size.depth_or_array_layers > 1 &&
+        !(capabilities & NYBLER_CAPABILITY_TEXTURE_ARRAYS)) {
+      return NYBLER_ERROR_UNSUPPORTED;
+    }
+    if (descriptor->sample_count == 4 &&
+        !(capabilities & NYBLER_CAPABILITY_MSAA)) {
+      return NYBLER_ERROR_UNSUPPORTED;
+    }
+    if ((descriptor->format == NYBLER_TEXTURE_FORMAT_DEPTH24_PLUS ||
+         descriptor->format == NYBLER_TEXTURE_FORMAT_DEPTH32_FLOAT) &&
+        !(capabilities & NYBLER_CAPABILITY_DEPTH_STENCIL)) {
+      return NYBLER_ERROR_UNSUPPORTED;
+    }
+  }
+
   if (nybler_dispatch_is_vulkan(device->backend)) {
     return nybler_vulkan_create_texture(device, texture);
   }
@@ -244,11 +266,82 @@ void nybler_backend_destroy_texture(NyblerTexture *texture) {
   texture->backend = NULL;
 }
 
+NyblerResult nybler_backend_create_texture_view(
+  NyblerDevice *device,
+  NyblerTextureView *view
+) {
+  if (!device || !view || !view->texture) return NYBLER_ERROR_INVALID_ARGUMENT;
+
+  if (nybler_dispatch_is_vulkan(device->backend)) {
+    return nybler_vulkan_create_texture_view(device, view);
+  }
+  if (device->backend == NYBLER_BACKEND_METAL) {
+    return nybler_metal_create_texture_view(device, view);
+  }
+  /* Mesa GL and the software fallback bind whole textures only. */
+  return NYBLER_ERROR_UNSUPPORTED;
+}
+
+void nybler_backend_destroy_texture_view(NyblerTextureView *view) {
+  if (!view || !view->device) return;
+
+  if (nybler_dispatch_is_vulkan(view->device->backend)) {
+    nybler_vulkan_destroy_texture_view(view);
+  } else if (view->device->backend == NYBLER_BACKEND_METAL) {
+    nybler_metal_destroy_texture_view(view);
+  }
+  view->backend = NULL;
+}
+
+NyblerResult nybler_backend_generate_mipmaps(NyblerTexture *texture) {
+  NyblerBackend backend;
+
+  if (!texture || !texture->device) return NYBLER_ERROR_INVALID_ARGUMENT;
+  backend = texture->device->backend;
+  if (nybler_dispatch_is_vulkan(backend)) {
+    return nybler_vulkan_generate_mipmaps(texture);
+  }
+  if (backend == NYBLER_BACKEND_METAL) {
+    return nybler_metal_generate_mipmaps(texture);
+  }
+  return NYBLER_ERROR_UNSUPPORTED;
+}
+
+uint32_t nybler_backend_get_capabilities(const NyblerDevice *device) {
+  NyblerBackend backend;
+
+  if (!device) return 0;
+  backend = device->backend;
+  if (device->surface) backend = device->surface->backend;
+
+  switch (backend) {
+  case NYBLER_BACKEND_VULKAN:
+  case NYBLER_BACKEND_MESA_VULKAN:
+    return NYBLER_CAPABILITY_TEXTURE_VIEWS |
+           NYBLER_CAPABILITY_MIPMAP_GENERATION |
+           NYBLER_CAPABILITY_TEXTURE_ARRAYS |
+           NYBLER_CAPABILITY_COMPARISON_SAMPLERS;
+  case NYBLER_BACKEND_METAL:
+    return NYBLER_CAPABILITY_TEXTURE_VIEWS |
+           NYBLER_CAPABILITY_MIPMAP_GENERATION |
+           NYBLER_CAPABILITY_TEXTURE_ARRAYS |
+           NYBLER_CAPABILITY_COMPARISON_SAMPLERS;
+  default:
+    return 0;
+  }
+}
+
 NyblerResult nybler_backend_create_sampler(
   NyblerDevice *device,
   NyblerSampler *sampler
 ) {
   if (!device || !sampler) return NYBLER_ERROR_INVALID_ARGUMENT;
+
+  if (sampler->descriptor.compare != NYBLER_COMPARE_FUNCTION_NONE &&
+      !(nybler_backend_get_capabilities(device) &
+        NYBLER_CAPABILITY_COMPARISON_SAMPLERS)) {
+    return NYBLER_ERROR_UNSUPPORTED;
+  }
 
   if (nybler_dispatch_is_vulkan(device->backend)) {
     return nybler_vulkan_create_sampler(device, sampler);
@@ -576,6 +669,7 @@ static NyblerResult nybler_software_execute(
         case NYBLER_COMMAND_SET_COMPUTE_PIPELINE:
         case NYBLER_COMMAND_SET_COMPUTE_BIND_GROUP:
         case NYBLER_COMMAND_DISPATCH:
+        case NYBLER_COMMAND_GENERATE_MIPMAPS:
           result = NYBLER_ERROR_UNSUPPORTED;
           break;
         default:
