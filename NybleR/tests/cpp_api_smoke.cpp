@@ -94,6 +94,51 @@ static_assert(
   canvas.clear_vertex_arena();
 }
 
+/* Compile-only coverage for the additive performance-rendering wrapper. */
+[[maybe_unused]] void performance_wrapper_syntax(
+  nybler::Surface &surface,
+  nybler::NyPicture &picture,
+  nybler::NyCanvas &canvas,
+  nybler::NyFont &font,
+  nybler::NyFont *out_font,
+  nybler::CommandEncoder &encoder,
+  const NyblerViewport &viewport,
+  const NyblerRenderPassDescriptor &render_pass
+) {
+  static_assert(
+    nybler::flags(nybler::TextRendererFlag::IncludeAscii) ==
+      NYBLER_TEXT_RENDERER_FLAG_INCLUDE_ASCII,
+    "typed text renderer flags must match C flags"
+  );
+
+  const nybler::NyRect dirty{1.0f, 2.0f, 3.0f, 4.0f};
+  (void)surface.add_dirty_rect(dirty);
+  (void)surface.dirty_rect_count();
+  nybler::NyRect read_back{};
+  (void)surface.get_dirty_rect(0, read_back);
+  surface.clear_dirty_rects();
+
+  picture.clear();
+  (void)picture.reserve(32);
+  (void)picture.layout_into(nullptr);
+
+  const std::vector<nybler::NyRect> dirty_rects{dirty};
+  (void)canvas.draw_picture_dirty(
+    picture, encoder, viewport, render_pass, dirty_rects);
+  (void)canvas.draw_picture_dirty(
+    picture, encoder, viewport, render_pass, &dirty, 1);
+
+  NyblerTextRendererDescriptorEx descriptor{};
+  descriptor.version = 1;
+  descriptor.flags = nybler::flags(nybler::TextRendererFlag::IncludeAscii);
+  (void)nybler::create_font_ex(nullptr, descriptor, out_font);
+  (void)font.ensure_codepoints({0x00E9U, 0x00F1U});
+  (void)font.ensure_glyphs("\xC3\xA9\xC3\xB1");
+  const nybler::NyTextRendererStats stats = font.stats();
+  (void)stats.codepoint_count;
+  (void)stats.repack_count;
+}
+
 /* Compile-only coverage for the additive advanced-resource wrapper. */
 [[maybe_unused]] void advanced_resource_wrapper_syntax(
   nybler::Device &device,

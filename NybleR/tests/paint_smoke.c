@@ -52,7 +52,9 @@ int main(void) {
   NyblerBuffer *readback = NULL;
   NyblerPainter *painter = NULL;
   NyblerCommandEncoder *encoder = NULL;
+  NyblerCommandEncoder *dirty_encoder = NULL;
   NyblerCommandBuffer *commands = NULL;
+  NyblerCommandBuffer *dirty_commands = NULL;
   NyblerTextureDescriptor texture_descriptor;
   NyblerBufferDescriptor readback_descriptor;
   NyblerRenderPassColorAttachment attachment;
@@ -67,6 +69,10 @@ int main(void) {
   size_t green_count = 0;
   size_t red_count = 0;
   size_t blue_count = 0;
+  size_t dirty_green_count = 0;
+  size_t dirty_red_count = 0;
+  size_t dirty_blue_count = 0;
+  NyblerRect dirty_rect = {56.0f, 56.0f, 8.0f, 8.0f};
   int ok = 1;
 
   if (nybler_document_parse(html, sizeof(html) - 1, &document) != NYBLER_OK ||
@@ -180,8 +186,67 @@ int main(void) {
     ok = check(blue_count > 0, "body color") && ok;
   }
 
+  if (ok) {
+    ok = check(
+      nybler_device_create_command_encoder(device, &dirty_encoder) == NYBLER_OK,
+      "create dirty paint encoder"
+    ) && ok;
+  }
+  if (ok) {
+    ok = check(
+      nybler_painter_record_dirty(
+        painter, dirty_encoder, &viewport, display_list, &render_pass,
+        &dirty_rect, 1) == NYBLER_OK,
+      "record dirty display list"
+    ) && ok;
+  }
+  if (ok) {
+    memset(&source, 0, sizeof(source));
+    source.texture = target;
+    memset(&destination, 0, sizeof(destination));
+    destination.buffer = readback;
+    destination.bytes_per_row = (uint32_t)width * 4;
+    ok = check(
+      nybler_command_encoder_copy_texture_to_buffer(
+        dirty_encoder, &source, &destination, &copy_size) == NYBLER_OK,
+      "record dirty readback copy"
+    ) && ok;
+  }
+  if (ok) {
+    ok = check(
+      nybler_command_encoder_finish(dirty_encoder, &dirty_commands) == NYBLER_OK,
+      "finish dirty paint encoder"
+    ) && ok;
+  }
+  if (ok) {
+    submission[0] = dirty_commands;
+    ok = check(
+      nybler_queue_submit(queue, 1, submission) == NYBLER_OK,
+      "submit dirty paint commands"
+    ) && ok;
+    dirty_commands = NULL;
+  }
+  if (ok) {
+    ok = check(
+      nybler_buffer_read(readback, 0, pixels, readback_descriptor.size) == NYBLER_OK,
+      "read dirty painted pixels"
+    ) && ok;
+  }
+  if (ok) {
+    dirty_green_count = count_color(pixels, width * height, 0, 255, 0);
+    dirty_red_count = count_color(pixels, width * height, 255, 0, 0);
+    dirty_blue_count = count_color(pixels, width * height, 0, 0, 255);
+    ok = check(dirty_red_count > 0, "damaged box color") && ok;
+    ok = check(dirty_green_count == 0, "undamaged text culled") && ok;
+    /* The body item spans the viewport, so it intersects any damage rect and
+     * is drawn whole by design. */
+    ok = check(dirty_blue_count > 0, "body intersects damage") && ok;
+  }
+
 done:
   free(pixels);
+  nybler_command_buffer_release(dirty_commands);
+  nybler_command_encoder_release(dirty_encoder);
   nybler_command_buffer_release(commands);
   nybler_command_encoder_release(encoder);
   nybler_painter_release(painter);

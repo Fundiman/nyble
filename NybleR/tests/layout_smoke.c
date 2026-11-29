@@ -28,8 +28,10 @@ int main(void) {
   size_t heading_count = 0;
   size_t panel_count = 0;
   size_t attribute_length = 0;
+  size_t original_length = 0;
   size_t i;
   int ok = 1;
+  NyblerColor red = {1.0f, 0.0f, 0.0f, 1.0f};
   NyblerViewport viewport = {800.0f, 600.0f};
   NyblerRect rect;
   NyblerRect div_rect = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -114,13 +116,37 @@ int main(void) {
   }
   ok = check(found_text, "hello world text item") && ok;
 
+  original_length = nybler_display_list_length(list);
+  ok = check(original_length > 0, "non-empty display list") && ok;
+  ok = check(
+    nybler_layout_display_list_into(layout, list) == NYBLER_OK &&
+      nybler_display_list_length(list) == original_length,
+    "reuse display list from layout"
+  ) && ok;
+  nybler_display_list_clear(list);
+  ok = check(
+    nybler_display_list_length(list) == 0,
+    "clear display list"
+  ) && ok;
+  ok = check(
+    nybler_display_list_reserve(list, 32) == NYBLER_OK &&
+      nybler_display_list_length(list) == 0,
+    "reserve display list without changing length"
+  ) && ok;
+  rect = (NyblerRect){1.0f, 2.0f, 3.0f, 4.0f};
+  ok = check(
+    nybler_display_list_append_rect(list, &rect, &red) == NYBLER_OK &&
+      nybler_display_list_length(list) == 1,
+    "append after reuse"
+  ) && ok;
+
   printf(
     "nybler layout smoke: div %.0fx%.0f h1 %.0fx%.0f text items=%zu\n",
     div_rect.width,
     div_rect.height,
     heading_rect.width,
     heading_rect.height,
-    nybler_display_list_length(list)
+    original_length
   );
 
 done:

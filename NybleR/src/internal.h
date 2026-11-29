@@ -135,8 +135,16 @@ struct NyblerTextRenderer {
   NyblerShaderModule *fragment_module;
   NyblerRenderPipeline *pipeline;
   float font_size;
+  char *font_path;
   unsigned int atlas_width;
   unsigned int atlas_height;
+  uint32_t *codepoints;
+  size_t codepoint_count;
+  size_t codepoint_capacity;
+  uint32_t repack_count;
+  /* Retired texture/bind-group generations. Defined privately in text.cpp. */
+  void *retired_generations;
+  size_t retired_generation_count;
 };
 
 struct NyblerComputePipeline {
@@ -322,6 +330,9 @@ struct NyblerSurface {
   int event_layout_owned;
   NyblerEventCallback event_callback;
   void *event_userdata;
+  NyblerRect *dirty_rects;
+  size_t dirty_rect_count;
+  size_t dirty_rect_capacity;
 };
 
 #ifdef __cplusplus

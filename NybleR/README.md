@@ -235,6 +235,11 @@ reject unsupported combinations with `NYBLER_ERROR_UNSUPPORTED`.
 Programmatic display lists use `nybler_display_list_create()`,
 `nybler_display_list_append_rect()`, and `nybler_display_list_append_text()`.
 Text is copied into the list, and `nybler_display_list_release()` frees it.
+Retained frames can call `nybler_display_list_clear()` to keep the item
+allocation, `nybler_display_list_reserve()` to pre-size it, and
+`nybler_layout_display_list_into()` to refill an existing list instead of
+allocating a new one. The original `nybler_layout_display_list()` still returns
+a fresh list.
 
 Diagnostics are part of the public surface. `nybler.h` defines
 `NYBLER_VERSION_MAJOR`, `NYBLER_VERSION_MINOR`, `NYBLER_VERSION_PATCH`,
@@ -295,6 +300,15 @@ growth, and allocation. The C++ wrapper exposes this as `NyVertexArena` and
 `NyCanvas::set_vertex_arena()`. Painters without an attached arena keep their
 original behavior, so the feature is additive.
 
+Damage-aware painting is also additive. `nybler_surface_add_dirty_rect()`
+records CPU-side damage in surface pixels; resize clears the accumulated rects.
+The rects are hints and are never applied automatically. Pass them to
+`nybler_painter_record_dirty()` to draw only whole display items whose bounds
+intersect damage. A NULL list, zero count, or empty rect keeps the original
+full-frame painter behavior. The C++ wrappers expose these as
+`Surface::add_dirty_rect()`/`clear_dirty_rects()` and
+`NyCanvas::draw_picture_dirty()`.
+
 `nybler_text_renderer_create()` builds a real glyph pipeline from a font file
 using Trex (FreeType rasterization and HarfBuzz shaping). It owns an RGBA glyph
 atlas texture, a nearest-filter sampler, a bind group, full-WGSL text shaders,
@@ -308,6 +322,17 @@ for that bind group and samples coverage from the atlas; both the colored and
 textured shader modules are fully validated as WGSL and compiled to SPIR-V by
 Tint. Render-pipeline creation translates each module's own WGSL entry point to
 GLSL ES 300, so these are pipeline-specific programs rather than fixed variants.
+
+The original create function still seeds an ASCII charset.
+`nybler_text_renderer_create_ex()` seeds a custom charset from versioned
+descriptors, optionally including ASCII; `nybler_text_renderer_ensure_codepoints()`
+and `nybler_text_renderer_ensure_glyphs()` add codepoints and UTF-8 text later.
+A new codepoint rebuilds the atlas texture and bind group, while retired
+generations stay alive until renderer release so already recorded command
+buffers remain valid. `nybler_text_renderer_get_stats()` reports atlas size,
+glyph count, repacks, and retired generations; the C++ wrapper exposes these as
+`create_font_ex()`, `NyFont::ensure_codepoints()`, `NyFont::ensure_glyphs()`, and
+`NyFont::stats()`.
 
 `depot_tools`, CMake, Ninja, Meson, Python, and an LLVM-capable toolchain are
 build tools. No [Rust](# "The ancient ritual of convincing five build systems to agree on a toolchain, then paying for the disagreement in disk space and existential dread.") bootstrap, MSVC, BoringSSL, or WSL is required. NybleR uses

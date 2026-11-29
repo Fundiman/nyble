@@ -192,6 +192,74 @@ NyblerResult nybler_surface_present(NyblerSurface *surface) {
   return nybler_backend_surface_present(surface);
 }
 
+NyblerResult nybler_surface_add_dirty_rect(
+  NyblerSurface *surface,
+  const NyblerRect *rect
+) {
+  NyblerRect clamped;
+
+  if (!surface || !rect || rect->width <= 0.0f || rect->height <= 0.0f) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  clamped = *rect;
+  if (clamped.x < 0.0f) {
+    clamped.width += clamped.x;
+    clamped.x = 0.0f;
+  }
+  if (clamped.y < 0.0f) {
+    clamped.height += clamped.y;
+    clamped.y = 0.0f;
+  }
+  if (surface->content_width && clamped.x >= (float)surface->content_width) {
+    return NYBLER_OK;
+  }
+  if (surface->content_height && clamped.y >= (float)surface->content_height) {
+    return NYBLER_OK;
+  }
+  if (surface->content_width &&
+      clamped.x + clamped.width > (float)surface->content_width) {
+    clamped.width = (float)surface->content_width - clamped.x;
+  }
+  if (surface->content_height &&
+      clamped.y + clamped.height > (float)surface->content_height) {
+    clamped.height = (float)surface->content_height - clamped.y;
+  }
+  if (clamped.width <= 0.0f || clamped.height <= 0.0f) return NYBLER_OK;
+
+  if (surface->dirty_rect_count == surface->dirty_rect_capacity) {
+    size_t next = surface->dirty_rect_capacity
+      ? surface->dirty_rect_capacity * 2 : 8;
+    NyblerRect *grown = (NyblerRect *)realloc(
+      surface->dirty_rects, next * sizeof(*grown));
+    if (!grown) return NYBLER_ERROR_OUT_OF_MEMORY;
+    surface->dirty_rects = grown;
+    surface->dirty_rect_capacity = next;
+  }
+  surface->dirty_rects[surface->dirty_rect_count++] = clamped;
+  return NYBLER_OK;
+}
+
+void nybler_surface_clear_dirty_rects(NyblerSurface *surface) {
+  if (!surface) return;
+  surface->dirty_rect_count = 0;
+}
+
+size_t nybler_surface_dirty_rect_count(const NyblerSurface *surface) {
+  return surface ? surface->dirty_rect_count : 0;
+}
+
+NyblerResult nybler_surface_get_dirty_rect(
+  const NyblerSurface *surface,
+  size_t index,
+  NyblerRect *out_rect
+) {
+  if (!surface || !out_rect || index >= surface->dirty_rect_count) {
+    return NYBLER_ERROR_INVALID_ARGUMENT;
+  }
+  *out_rect = surface->dirty_rects[index];
+  return NYBLER_OK;
+}
+
 static void nybler_surface_clear_event_layout(NyblerSurface *surface) {
   if (!surface) return;
   if (surface->event_layout_owned && surface->event_layout) {
@@ -342,6 +410,7 @@ void nybler_surface_poll_events(NyblerSurface *surface) {
       if (result == NYBLER_OK) {
         surface->width = width;
         surface->height = height;
+        nybler_surface_clear_dirty_rects(surface);
         if (surface->current_texture) {
           nybler_texture_release(surface->current_texture);
           surface->current_texture = NULL;
@@ -358,6 +427,7 @@ void nybler_surface_poll_events(NyblerSurface *surface) {
          content_height != surface->content_height)) {
       surface->content_width = content_width;
       surface->content_height = content_height;
+      nybler_surface_clear_dirty_rects(surface);
       nybler_surface_clear_event_layout(surface);
       if (surface->event_callback) {
         NyblerGlfwEvent event;
@@ -522,6 +592,10 @@ void nybler_surface_release(NyblerSurface *surface) {
     surface->current_texture = NULL;
   }
   nybler_surface_clear_event_layout(surface);
+  free(surface->dirty_rects);
+  surface->dirty_rects = NULL;
+  surface->dirty_rect_count = 0;
+  surface->dirty_rect_capacity = 0;
   surface->event_document = NULL;
   surface->event_callback = NULL;
   surface->event_userdata = NULL;

@@ -585,6 +585,33 @@ typedef struct NyblerVertexArenaStats {
   uint32_t stream_count;
 } NyblerVertexArenaStats;
 
+/* Additive glyph-atlas configuration. `version` must be 1 and unknown flags
+ * are rejected. ASCII is the default for the original create function; this
+ * descriptor can seed a charset and grow it later with ensure_glyphs(). */
+typedef enum NyblerTextRendererFlag {
+  NYBLER_TEXT_RENDERER_FLAG_NONE = 0,
+  NYBLER_TEXT_RENDERER_FLAG_INCLUDE_ASCII = 0x0001
+} NyblerTextRendererFlag;
+
+typedef struct NyblerTextRendererDescriptorEx {
+  uint32_t version;
+  uint32_t flags;
+  const char *font_path;
+  float font_size;
+  const uint32_t *codepoints;
+  size_t codepoint_count;
+  const char *label;
+} NyblerTextRendererDescriptorEx;
+
+typedef struct NyblerTextRendererStats {
+  uint32_t atlas_width;
+  uint32_t atlas_height;
+  uint32_t glyph_count;
+  uint32_t codepoint_count;
+  uint32_t repack_count;
+  uint32_t retired_generations;
+} NyblerTextRendererStats;
+
 typedef struct NyblerInitOptions {
   uint32_t version;
   NyblerBackend backend;
@@ -929,6 +956,21 @@ NYBLER_API NyblerResult nybler_display_list_append_text(
 );
 NYBLER_API void nybler_display_list_release(NyblerDisplayList *list);
 
+/* Retained display-list reuse. clear() keeps the item allocation so later
+ * frames can refill the same list; reserve() grows it without changing the
+ * visible item count. layout_display_list_into() clears and refills an existing
+ * list instead of allocating a new one. The original layout_display_list()
+ * keeps its allocate-and-return behavior. */
+NYBLER_API void nybler_display_list_clear(NyblerDisplayList *list);
+NYBLER_API NyblerResult nybler_display_list_reserve(
+  NyblerDisplayList *list,
+  size_t item_capacity
+);
+NYBLER_API NyblerResult nybler_layout_display_list_into(
+  const NyblerLayout *layout,
+  NyblerDisplayList *list
+);
+
 NYBLER_API NyblerResult nybler_shader_module_create(
   NyblerDevice *device,
   NyblerShaderFormat format,
@@ -1188,6 +1230,22 @@ NYBLER_API NyblerResult nybler_device_create_surface(
 NYBLER_API NyblerBackend nybler_surface_backend(const NyblerSurface *surface);
 NYBLER_API NyblerTexture *nybler_surface_current_texture(NyblerSurface *surface);
 NYBLER_API NyblerResult nybler_surface_present(NyblerSurface *surface);
+/* Optional CPU-side damage tracking. Rects are in surface pixels and are
+ * never applied automatically; pass them to nybler_painter_record_dirty() to
+ * cull retained display-list items to the damaged region. */
+NYBLER_API NyblerResult nybler_surface_add_dirty_rect(
+  NyblerSurface *surface,
+  const NyblerRect *rect
+);
+NYBLER_API void nybler_surface_clear_dirty_rects(NyblerSurface *surface);
+NYBLER_API size_t nybler_surface_dirty_rect_count(
+  const NyblerSurface *surface
+);
+NYBLER_API NyblerResult nybler_surface_get_dirty_rect(
+  const NyblerSurface *surface,
+  size_t index,
+  NyblerRect *out_rect
+);
 NYBLER_API void nybler_surface_poll_events(NyblerSurface *surface);
 NYBLER_API int nybler_surface_should_close(NyblerSurface *surface);
 NYBLER_API NyblerResult nybler_surface_get_size(
@@ -1235,6 +1293,17 @@ NYBLER_API NyblerResult nybler_painter_record(
   const NyblerDisplayList *display_list,
   const NyblerRenderPassDescriptor *render_pass
 );
+/* Damage-aware variant. Empty or NULL rects keep the original behavior;
+ * otherwise only display items whose bounds intersect a rect are drawn. */
+NYBLER_API NyblerResult nybler_painter_record_dirty(
+  NyblerPainter *painter,
+  NyblerCommandEncoder *encoder,
+  const NyblerViewport *viewport,
+  const NyblerDisplayList *display_list,
+  const NyblerRenderPassDescriptor *render_pass,
+  const NyblerRect *dirty_rects,
+  size_t dirty_rect_count
+);
 NYBLER_API void nybler_painter_release(NyblerPainter *painter);
 
 /* Optional retained vertex staging. Without an attached arena the painter
@@ -1268,6 +1337,28 @@ NYBLER_API NyblerResult nybler_text_renderer_create(
   const char *font_path,
   float font_size,
   NyblerTextRenderer **out_renderer
+);
+NYBLER_API NyblerResult nybler_text_renderer_create_ex(
+  NyblerDevice *device,
+  const NyblerTextRendererDescriptorEx *descriptor,
+  NyblerTextRenderer **out_renderer
+);
+/* Add codepoints to the atlas. New codepoints trigger a repack; retired atlas
+ * generations stay alive until the renderer is released so already recorded
+ * command buffers remain valid. */
+NYBLER_API NyblerResult nybler_text_renderer_ensure_codepoints(
+  NyblerTextRenderer *renderer,
+  const uint32_t *codepoints,
+  size_t codepoint_count
+);
+NYBLER_API NyblerResult nybler_text_renderer_ensure_glyphs(
+  NyblerTextRenderer *renderer,
+  const char *utf8,
+  size_t length
+);
+NYBLER_API void nybler_text_renderer_get_stats(
+  const NyblerTextRenderer *renderer,
+  NyblerTextRendererStats *out_stats
 );
 NYBLER_API void nybler_text_renderer_release(NyblerTextRenderer *renderer);
 NYBLER_API void nybler_painter_set_text_renderer(

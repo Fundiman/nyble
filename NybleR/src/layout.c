@@ -408,6 +408,29 @@ static int grow_array(void **items, size_t *capacity, size_t count, size_t item_
   return 1;
 }
 
+static int reserve_array(
+  void **items,
+  size_t *capacity,
+  size_t required,
+  size_t item_size
+) {
+  size_t next;
+  void *grown;
+
+  if (required <= *capacity) return 1;
+  next = *capacity ? *capacity : 16;
+  while (next < required) {
+    if (next > SIZE_MAX / 2) { next = required; break; }
+    next *= 2;
+  }
+  if (next > SIZE_MAX / item_size) return 0;
+  grown = realloc(*items, next * item_size);
+  if (!grown) return 0;
+  *items = grown;
+  *capacity = next;
+  return 1;
+}
+
 static int append_box(LayoutContext *context, NyblerNode *node, NyblerRect rect) {
   LayoutBox *box;
 
@@ -851,7 +874,7 @@ NyblerResult nybler_display_list_append_text(
   return display_list_append_item(list, item, text, text_length);
 }
 
-void nybler_display_list_release(NyblerDisplayList *list) {
+static void display_list_clear_internal(NyblerDisplayList *list) {
   size_t i;
 
   if (!list) return;
@@ -860,6 +883,93 @@ void nybler_display_list_release(NyblerDisplayList *list) {
       free((void *)list->items[i].text);
     }
   }
+  list->count = 0;
+}
+
+static NyblerResult display_list_copy_item(
+  NyblerDisplayItem *target,
+  const NyblerDisplayItem *source
+) {
+  *target = *source;
+  target->text = NULL;
+  target->text_length = 0;
+  if (source->text && source->text_length) {
+    char *copy = (char *)malloc(source->text_length + 1);
+    if (!copy) return NYBLER_ERROR_OUT_OF_MEMORY;
+    memcpy(copy, source->text, source->text_length);
+    copy[source->text_length] = '\0';
+    target->text = copy;
+    target->text_length = source->text_length;
+  }
+  return NYBLER_OK;
+}
+
+void nybler_display_list_clear(NyblerDisplayList *list) {
+  display_list_clear_internal(list);
+}
+
+NyblerResult nybler_display_list_reserve(
+  NyblerDisplayList *list,
+  size_t item_capacity
+) {
+  if (!list) return NYBLER_ERROR_INVALID_ARGUMENT;
+  if (!reserve_array(
+        (void **)&list->items, &list->capacity, item_capacity,
+        sizeof(*list->items))) {
+    return NYBLER_ERROR_OUT_OF_MEMORY;
+  }
+  return NYBLER_OK;
+}
+
+NyblerResult nybler_layout_display_list_into(
+  const NyblerLayout *layout,
+  NyblerDisplayList *list
+) {
+  NyblerDisplayItem *copied = NULL;
+  size_t i;
+  NyblerResult result;
+
+  if (!layout || !list) return NYBLER_ERROR_INVALID_ARGUMENT;
+  /* Grow before touching the current items so allocation failure leaves the
+   * caller's retained list intact. */
+  if (!reserve_array(
+        (void **)&list->items, &list->capacity, layout->entry_count,
+        sizeof(*list->items))) {
+    return NYBLER_ERROR_OUT_OF_MEMORY;
+  }
+  if (layout->entry_count) {
+    copied = (NyblerDisplayItem *)calloc(
+      layout->entry_count, sizeof(*copied));
+    if (!copied) return NYBLER_ERROR_OUT_OF_MEMORY;
+  }
+  for (i = 0; i < layout->entry_count; ++i) {
+    result = display_list_copy_item(
+      &copied[i], &layout->entries[i].item);
+    if (result != NYBLER_OK) {
+      size_t j;
+      for (j = 0; j < i; ++j) {
+        if (copied[j].text && copied[j].text_length) {
+          free((void *)copied[j].text);
+        }
+      }
+      free(copied);
+      return result;
+    }
+  }
+
+  display_list_clear_internal(list);
+  if (layout->entry_count) {
+    memcpy(
+      list->items, copied, layout->entry_count * sizeof(*copied));
+  }
+  list->count = layout->entry_count;
+  free(copied);
+  return NYBLER_OK;
+}
+
+void nybler_display_list_release(NyblerDisplayList *list) {
+  if (!list) return;
+  display_list_clear_internal(list);
   free(list->items);
   free(list);
 }

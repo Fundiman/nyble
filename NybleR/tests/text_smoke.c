@@ -53,6 +53,8 @@ int main(int argc, char **argv) {
   NyblerExtent3D copy_size = {(uint32_t)width, (uint32_t)height, 1};
   NyblerCommandBuffer *submission[1];
   NyblerViewport viewport = {(float)width, (float)height};
+  NyblerTextRendererStats before_stats;
+  NyblerTextRendererStats after_stats;
   uint8_t *pixels = NULL;
   size_t lit_pixels = 0;
   int ok = 1;
@@ -122,6 +124,40 @@ int main(int argc, char **argv) {
   if (painter && text_renderer) {
     nybler_painter_set_text_renderer(painter, text_renderer);
   }
+  nybler_text_renderer_get_stats(text_renderer, &before_stats);
+  ok = check(before_stats.atlas_width > 0 && before_stats.atlas_height > 0,
+    "initial glyph atlas") && ok;
+  ok = check(before_stats.repack_count >= 1, "initial atlas build counted") && ok;
+  if (ok) {
+    ok = check(
+      nybler_text_renderer_ensure_glyphs(
+        text_renderer, "\xC3\xA9\xC3\xB1", 4) == NYBLER_OK,
+      "ensure extra codepoints"
+    ) && ok;
+  }
+  nybler_text_renderer_get_stats(text_renderer, &after_stats);
+  ok = check(
+    after_stats.repack_count == before_stats.repack_count + 1,
+    "glyph atlas repacked"
+  ) && ok;
+  ok = check(after_stats.retired_generations >= 1,
+    "old atlas generation retired") && ok;
+  ok = check(
+    after_stats.codepoint_count == before_stats.codepoint_count + 2,
+    "both UTF-8 codepoints added"
+  ) && ok;
+  ok = check(after_stats.glyph_count > before_stats.glyph_count,
+    "new glyphs present") && ok;
+  ok = check(
+    nybler_text_renderer_ensure_glyphs(
+      text_renderer, "\xC3\xA9\xC3\xB1", 4) == NYBLER_OK,
+    "ensure existing codepoints is idempotent"
+  ) && ok;
+  nybler_text_renderer_get_stats(text_renderer, &after_stats);
+  ok = check(
+    after_stats.repack_count == before_stats.repack_count + 1,
+    "existing codepoints do not repack"
+  ) && ok;
   ok = check(
     nybler_device_create_command_encoder(device, &encoder) == NYBLER_OK,
     "create encoder"

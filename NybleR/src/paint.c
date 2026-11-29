@@ -115,6 +115,27 @@ static int nybler_painter_item_visible(const NyblerDisplayItem *item) {
     item->color.a > 0.0f;
 }
 
+static int nybler_painter_item_in_dirty(
+  const NyblerDisplayItem *item,
+  const NyblerRect *dirty_rects,
+  size_t dirty_rect_count
+) {
+  size_t i;
+
+  if (!dirty_rects || dirty_rect_count == 0) return 1;
+  for (i = 0; i < dirty_rect_count; ++i) {
+    const NyblerRect *dirty = &dirty_rects[i];
+    if (item->rect.x + item->rect.width <= dirty->x ||
+        dirty->x + dirty->width <= item->rect.x ||
+        item->rect.y + item->rect.height <= dirty->y ||
+        dirty->y + dirty->height <= item->rect.y) {
+      continue;
+    }
+    return 1;
+  }
+  return 0;
+}
+
 static int nybler_painter_append_buffer(
   NyblerPainter *painter,
   NyblerBuffer *buffer
@@ -396,12 +417,14 @@ void nybler_painter_release(NyblerPainter *painter) {
   free(painter);
 }
 
-NyblerResult nybler_painter_record(
+static NyblerResult nybler_painter_record_internal(
   NyblerPainter *painter,
   NyblerCommandEncoder *encoder,
   const NyblerViewport *viewport,
   const NyblerDisplayList *display_list,
-  const NyblerRenderPassDescriptor *render_pass
+  const NyblerRenderPassDescriptor *render_pass,
+  const NyblerRect *dirty_rects,
+  size_t dirty_rect_count
 ) {
   NyblerRenderPassEncoder *pass = NULL;
   NyblerBuffer *color_vertices = NULL;
@@ -435,6 +458,8 @@ NyblerResult nybler_painter_record(
   for (i = 0; i < nybler_display_list_length(display_list); ++i) {
     const NyblerDisplayItem *item = nybler_display_list_item(display_list, i);
     if (!nybler_painter_item_visible(item)) continue;
+    if (!nybler_painter_item_in_dirty(
+          item, dirty_rects, dirty_rect_count)) continue;
     if (painter->text_renderer && item->kind == NYBLER_DISPLAY_ITEM_TEXT) {
       text_count++;
       text_glyph_capacity += item->text_length;
@@ -485,6 +510,8 @@ NyblerResult nybler_painter_record(
   for (i = 0; i < nybler_display_list_length(display_list); ++i) {
     const NyblerDisplayItem *item = nybler_display_list_item(display_list, i);
     if (!nybler_painter_item_visible(item)) continue;
+    if (!nybler_painter_item_in_dirty(
+          item, dirty_rects, dirty_rect_count)) continue;
     if (painter->text_renderer && item->kind == NYBLER_DISPLAY_ITEM_TEXT) {
       size_t produced = 0;
       if (!nybler_text_shape(
@@ -585,4 +612,33 @@ fail_buffers:
     free(text_quads);
   }
   return result;
+}
+
+NyblerResult nybler_painter_record(
+  NyblerPainter *painter,
+  NyblerCommandEncoder *encoder,
+  const NyblerViewport *viewport,
+  const NyblerDisplayList *display_list,
+  const NyblerRenderPassDescriptor *render_pass
+) {
+  return nybler_painter_record_internal(
+    painter, encoder, viewport, display_list, render_pass, NULL, 0);
+}
+
+NyblerResult nybler_painter_record_dirty(
+  NyblerPainter *painter,
+  NyblerCommandEncoder *encoder,
+  const NyblerViewport *viewport,
+  const NyblerDisplayList *display_list,
+  const NyblerRenderPassDescriptor *render_pass,
+  const NyblerRect *dirty_rects,
+  size_t dirty_rect_count
+) {
+  if (!dirty_rects || dirty_rect_count == 0) {
+    return nybler_painter_record(
+      painter, encoder, viewport, display_list, render_pass);
+  }
+  return nybler_painter_record_internal(
+    painter, encoder, viewport, display_list, render_pass,
+    dirty_rects, dirty_rect_count);
 }

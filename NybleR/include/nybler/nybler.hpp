@@ -38,6 +38,8 @@ using NyRenderPassDescriptorEx = NyblerRenderPassDescriptorEx;
 using NyRenderPipelineDescriptorEx = NyblerRenderPipelineDescriptorEx;
 using NyPipelineCacheDescriptor = NyblerPipelineCacheDescriptor;
 using NyDescriptorPoolDescriptor = NyblerDescriptorPoolDescriptor;
+using NyTextRendererDescriptorEx = NyblerTextRendererDescriptorEx;
+using NyTextRendererStats = NyblerTextRendererStats;
 
 /* A minimal paint description. It carries the color slot without adding a new
  * rendering path: callers pass it where a NyblerColor is expected. */
@@ -186,6 +188,11 @@ enum class FrameLoopFlag : std::uint32_t {
   Present = NYBLER_FRAME_LOOP_FLAG_PRESENT,
 };
 
+enum class TextRendererFlag : std::uint32_t {
+  None = NYBLER_TEXT_RENDERER_FLAG_NONE,
+  IncludeAscii = NYBLER_TEXT_RENDERER_FLAG_INCLUDE_ASCII,
+};
+
 /* Small flag operators keep callers from sprinkling static_cast across event
  * modifiers, frame-loop options, and descriptor usage fields. They are enabled
  * only for the flag enums declared above via a trait, so no preprocessing macro
@@ -206,6 +213,8 @@ template <>
 struct is_flag_enum<Capability> : std::true_type {};
 template <>
 struct is_flag_enum<FrameLoopFlag> : std::true_type {};
+template <>
+struct is_flag_enum<TextRendererFlag> : std::true_type {};
 
 template <typename T>
 inline constexpr bool is_flag_enum_v = is_flag_enum<T>::value;
@@ -634,6 +643,20 @@ class Surface : public detail::OwnedHandle<NyblerSurface, nybler_surface_release
     return nybler_surface_should_close(handle_) != 0;
   }
 
+  NyblerResult add_dirty_rect(const NyRect &rect) {
+    return nybler_surface_add_dirty_rect(handle_, &rect);
+  }
+
+  void clear_dirty_rects() noexcept { nybler_surface_clear_dirty_rects(handle_); }
+
+  [[nodiscard]] std::size_t dirty_rect_count() const noexcept {
+    return nybler_surface_dirty_rect_count(handle_);
+  }
+
+  NyblerResult get_dirty_rect(std::size_t index, NyRect &out_rect) const {
+    return nybler_surface_get_dirty_rect(handle_, index, &out_rect);
+  }
+
   NyblerResult get_size(std::uint32_t &width, std::uint32_t &height) const {
     return nybler_surface_get_size(handle_, &width, &height);
   }
@@ -924,6 +947,28 @@ class Queue : public detail::BorrowedHandle<NyblerQueue> {
 class NyFont : public detail::OwnedHandle<NyblerTextRenderer, nybler_text_renderer_release> {
  public:
   using OwnedHandle::OwnedHandle;
+
+  NyblerResult ensure_codepoints(const std::uint32_t *codepoints, std::size_t count) {
+    return nybler_text_renderer_ensure_codepoints(handle_, codepoints, count);
+  }
+
+  NyblerResult ensure_codepoints(std::initializer_list<std::uint32_t> codepoints) {
+    return ensure_codepoints(codepoints.begin(), codepoints.size());
+  }
+
+  NyblerResult ensure_glyphs(const char *utf8, std::size_t length) {
+    return nybler_text_renderer_ensure_glyphs(handle_, utf8, length);
+  }
+
+  NyblerResult ensure_glyphs(const char *utf8) {
+    return ensure_glyphs(utf8, std::strlen(utf8));
+  }
+
+  [[nodiscard]] NyblerTextRendererStats stats() const noexcept {
+    NyblerTextRendererStats result{};
+    nybler_text_renderer_get_stats(handle_, &result);
+    return result;
+  }
 };
 
 /* Optional retained vertex staging for NyCanvas. The underlying arena is
@@ -975,6 +1020,16 @@ class NyPicture : public detail::OwnedHandle<NyblerDisplayList, nybler_display_l
   ) {
     return append_text(text, std::strlen(text), rect, paint);
   }
+
+  void clear() noexcept { nybler_display_list_clear(handle_); }
+
+  NyblerResult reserve(std::size_t item_capacity) {
+    return nybler_display_list_reserve(handle_, item_capacity);
+  }
+
+  NyblerResult layout_into(NyblerLayout *layout) {
+    return nybler_layout_display_list_into(layout, handle_);
+  }
 };
 
 inline NyblerResult create_picture(NyPicture *out_picture);
@@ -993,6 +1048,31 @@ class NyCanvas : public detail::OwnedHandle<NyblerPainter, nybler_painter_releas
   ) {
     return nybler_painter_record(
       handle_, encoder.native_handle(), &viewport, picture.native_handle(), &render_pass);
+  }
+
+  NyblerResult draw_picture_dirty(
+    const NyPicture &picture,
+    CommandEncoder &encoder,
+    const NyViewport &viewport,
+    const NyblerRenderPassDescriptor &render_pass,
+    const NyRect *dirty_rects,
+    std::size_t dirty_rect_count
+  ) {
+    return nybler_painter_record_dirty(
+      handle_, encoder.native_handle(), &viewport, picture.native_handle(),
+      &render_pass, dirty_rects, dirty_rect_count);
+  }
+
+  NyblerResult draw_picture_dirty(
+    const NyPicture &picture,
+    CommandEncoder &encoder,
+    const NyViewport &viewport,
+    const NyblerRenderPassDescriptor &render_pass,
+    const std::vector<NyRect> &dirty_rects
+  ) {
+    return draw_picture_dirty(
+      picture, encoder, viewport, render_pass,
+      dirty_rects.empty() ? nullptr : dirty_rects.data(), dirty_rects.size());
   }
 
   NyblerResult draw_rect(
@@ -1140,6 +1220,10 @@ inline NyblerResult create_picture(NyblerLayout *layout, NyPicture *out_picture)
   return result;
 }
 
+inline NyblerResult create_picture_into(NyblerLayout *layout, NyPicture &picture) {
+  return nybler_layout_display_list_into(layout, picture.native_handle());
+}
+
 inline NyblerResult create_vertex_arena(
   NyblerDevice *device,
   const NyblerVertexArenaDescriptor &descriptor,
@@ -1163,6 +1247,19 @@ inline NyblerResult create_font(
   NyblerTextRenderer *raw = nullptr;
   const NyblerResult result =
     nybler_text_renderer_create(device, font_path, font_size, &raw);
+  if (result == NYBLER_OK) *out_font = NyFont(raw);
+  return result;
+}
+
+inline NyblerResult create_font_ex(
+  NyblerDevice *device,
+  const NyblerTextRendererDescriptorEx &descriptor,
+  NyFont *out_font
+) {
+  if (!out_font) return NYBLER_ERROR_INVALID_ARGUMENT;
+  NyblerTextRenderer *raw = nullptr;
+  const NyblerResult result =
+    nybler_text_renderer_create_ex(device, &descriptor, &raw);
   if (result == NYBLER_OK) *out_font = NyFont(raw);
   return result;
 }
