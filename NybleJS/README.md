@@ -27,7 +27,6 @@ The NybleJS front end is intentionally unchanged: same `njs` binary name, same J
   - [Get the Ant submodule](#get-the-ant-submodule)
   - [Build the Ant embed dist (POSIX / Windows)](#build-the-ant-embed-dist-posix--windows)
   - [Build njs / njs.exe](#build-njs--njsexe)
-  - [Build the main nyble browser](#build-the-main-nyble-browser)
   - [Windows shims](#windows-shims)
   - [Cache and temp locations](#cache-and-temp-locations)
   - [Verify the build](#verify-the-build)
@@ -52,7 +51,6 @@ The NybleJS front end is intentionally unchanged: same `njs` binary name, same J
   - [C ABI reference](#c-abi-reference)
   - [Isolate model and lifetime rules](#isolate-model-and-lifetime-rules)
   - [Host bindings and `rawIsolate()`](#host-bindings-and-rawisolate)
-  - [Browser host](#browser-host)
   - [Node compat from a host](#node-compat-from-a-host)
   - [SpiderMonkey-style API reference (implemented)](#spidermonkey-style-api-reference-implemented)
   - [Migrating from the v0.x `Context` API](#migrating-from-the-v0x-context-api)
@@ -111,15 +109,11 @@ NybleJS/
 │       ├── nyble_sm.hpp          C++ RAII wrappers (Runtime/Context/RootedValue)
 │       ├── ant_engine.h/.cpp     C++ façade: nyble::Engine
 │       ├── ant_engine_c.h        C-ABI declarations (safe from C++)
-│       └── ant_engine.c          ONLY engine file that sees Ant's C headers
-│   ├── browser/
-│   │   ├── browser_main.cpp      main nyble host (NyRuntime/NyContext)
-│   │   ├── nyble_browser.c       DOM/rAF/frame-loop bridge; also sees Ant C headers
-│   │   └── nyble_browser_c.h     plain C ABI for the host
-│   └── windows/
-│       ├── pathcch_shim.c        mingw-w64 shim for PathCchCombine
-│       └── sync_shim.c           mingw-w64 shim for WaitOnAddress/WakeByAddressSingle
-├── Makefile                      links njs and the main nyble browser
+│       └── ant_engine.c          ONLY file that sees Ant's C headers
+├── build/
+│   ├── pathcch_shim.c            mingw-w64 shim for PathCchCombine
+│   └── sync_shim.c               mingw-w64 shim for WaitOnAddress/WakeByAddressSingle
+├── Makefile                      links njs against a prebuilt libant dist
 └── README.md                     this file
 
 third_party/ant/                  submodule (Ant Silver, MIT, C)
@@ -367,8 +361,8 @@ zig c++ -target x86_64-windows-gnu -std=c++17 -O2 -Isrc `
 zig cc  -target x86_64-windows-gnu -std=gnu2x -O2 -Isrc `
   -I../third_party/ant/build-embed-zig/libant/include `
   -c src/engine/ant_engine.c -o build/engine/ant_engine.c.o
-zig cc  -target x86_64-windows-gnu -O2 -c src/windows/pathcch_shim.c -o build/pathcch_shim.o
-zig cc  -target x86_64-windows-gnu -O2 -c src/windows/sync_shim.c   -o build/sync_shim.o
+zig cc  -target x86_64-windows-gnu -O2 -c build/pathcch_shim.c -o build/pathcch_shim.o
+zig cc  -target x86_64-windows-gnu -O2 -c build/sync_shim.c   -o build/sync_shim.o
 
 zig c++ -target x86_64-windows-gnu -o njs.exe `
   build/main.o build/engine/ant_engine.o build/engine/ant_engine.c.o `
@@ -381,38 +375,9 @@ zig c++ -target x86_64-windows-gnu -o njs.exe `
 
 The system-library list mirrors `NybleJS/Makefile` (`ANT_SYS_LIBS`) and is what static `libant.a` needs on Windows (Ant + tlsuv + mbedTLS). The output is `NybleJS/njs.exe`.
 
-### Build the main nyble browser
-
-`njs` stays the same CLI. The production browser is a separate binary, `NybleJS/nyble` (`nyble.exe` on Windows), built from `src/browser/browser_main.cpp` through the SpiderMonkey-style `NyRuntime`/`NyContext` C API. It links the installed NybleR SDK and drives `nybler_surface_run_loop()`.
-
-From the repository root, the simple path is:
-
-```bash
-make
-make smoke
-```
-
-Component-by-component:
-
-```bash
-make -C NybleR deps nybler
-make -C NybleJS nyble NYBLER_ROOT=../NybleR
-./NybleJS/nyble --script NybleJS/examples/browser_frame_loop.js --frames 3 --width 64 --height 64
-```
-
-On Windows, use Zig for the renderer/C++ dependencies and the matching Zig libant dist:
-
-```powershell
-make -C NybleR USE_ZIG=1 BUILD=build-zig deps nybler
-make -C NybleJS USE_ZIG=1 ANT_DIR=../third_party/ant/build-embed-zig/libant NYBLER_BUILD=build-zig nyble
-.\NybleJS\nyble.exe --script NybleJS\examples\browser_frame_loop.js --frames 3 --width 64 --height 64
-```
-
-Host flags: `--html`, `--html-file`, `--script`, `--title`, `--width`, `--height`, `--fps`, and `--frames`. When no windowed NybleR backend exists, the binary prints `skipped` and exits `0`, so the smoke is safe on headless CI.
-
 ### Windows shims
 
-Two small C files in `NybleJS/src/windows/` patch gaps in the mingw-w64/Zig sysroot:
+Two small C files in `NybleJS/build/` patch gaps in the mingw-w64/Zig sysroot:
 
 - `pathcch_shim.c` — implements `PathCchCombine` with a bounded wide-string join and returns `STRSAFE_E_INSUFFICIENT_BUFFER` when the output does not fit. Ant uses it for path handling.
 - `sync_shim.c` — implements `WaitOnAddress` / `WakeByAddressSingle` by resolving the real kernel32 functions at runtime and falling back to `Sleep`/no-op when unavailable (older Windows).
@@ -736,21 +701,6 @@ void register_host_binding(nyble_engine* e) {
 
 Do not include `ant.h` from a `.cpp` file; the bridge split exists for that reason.
 
-### Browser host
-
-The main `nyble` binary uses the SpiderMonkey-shaped API instead of the string façade:
-
-```cpp
-NyRuntime* rt = Ny_NewRuntime(0, /*node_compat=*/0);
-NyContext* cx = Ny_NewContext(rt, argc, argv);
-
-nyble_browser* browser = nyble_browser_create(Ny_GetIsolate(cx), ...);
-/* evaluate the startup script with Ny_Evaluate(), then: */
-int status = nyble_browser_run(browser);
-```
-
-`Ny_GetIsolate()` is the equivalent of `nyble::Engine::rawIsolate()` for C-API hosts. The pointer is borrowed and must not outlive `Ny_DestroyContext()`. The browser bridge installs `window`/`self` with `addEventListener`/`removeEventListener`, `document`, `requestAnimationFrame`, `cancelAnimationFrame`, `invalidate`, `close`, `document.addEventListener/removeEventListener/write/body`, and `Nyble.browser` stats into that isolate. The `addEventListener`/`removeEventListener` functions are also available as globals, so `addEventListener('resize', handler)` and `window.addEventListener('resize', handler)` target the same window.
-
 ### Node compat from a host
 
 ```cpp
@@ -805,7 +755,7 @@ The C++ layer uses RAII: `RootedValue` unroots on destruction, supports move sem
 ### Host link checklist
 
 1. Compile C++: `src/main.cpp` (CLI only), `src/engine/ant_engine.cpp`. Use C++17.
-2. Compile C: `src/engine/ant_engine.c`, `src/engine/nyble_sm.c`. On Windows also compile `src/windows/pathcch_shim.c` and `src/windows/sync_shim.c`. Use C (gnu2x is what Ant expects) and define `NYBLE_ANT_PACKAGED` for the embed dist headers.
+2. Compile C: `src/engine/ant_engine.c`, `src/engine/nyble_sm.c`. On Windows also compile `build/pathcch_shim.c` and `build/sync_shim.c`. Use C (gnu2x is what Ant expects) and define `NYBLE_ANT_PACKAGED` for the embed dist headers.
 3. Include dirs: `src/`, `src/engine`, `<embed-dist>/include`, `<embed-dist>/include/ant`.
 4. Link `libant.a` with a C++ driver (`clang++`, or `zig c++ --target=x86_64-windows-gnu`).
 5. Add platform system libs from `ANT_SYS_LIBS` in `NybleJS/Makefile` (pkg-config `libant` on POSIX; mingw-w64 libs plus shims on Windows).
@@ -969,7 +919,7 @@ To track Ant's `master` line with real commits, patches, and provenance — and 
 BoringSSL is explicitly out of scope. The mbedTLS/tlsuv backend builds with Zig/mingw-w64 and lets us keep verification fail-closed while patching Windows CA-store loading.
 
 **Do I need MSYS2 or MSVC?**
-Neither. Use Zig or clang with the `x86_64-windows-gnu`/`x86_64-w64-mingw32` target; Meson/Ninja configure the Ant embed; the two shims in `NybleJS/src/windows/` cover mingw-w64 gaps.
+Neither. Use Zig or clang with the `x86_64-windows-gnu`/`x86_64-w64-mingw32` target; Meson/Ninja configure the Ant embed; the two shims in `NybleJS/build/` cover mingw-w64 gaps.
 
 **Is Node.js compat on?**
 In the `njs` CLI, yes by default (for script compatibility). In the runtime and in embedded `nyble::Engine`, no — pass `true` explicitly or use `--node-compat` if you need it. Web APIs do not depend on it.

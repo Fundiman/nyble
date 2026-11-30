@@ -10,7 +10,7 @@
 #include <ant/ant/runtime.h> // Ant_Create / Ant_Destroy / js_eval_bytecode_eval
 #include <ant/bootstrap.h>
 #include <ant/errors.h>       // Ant_Exception_Pending / Peek / Clear
-#include <ant/isolate.h>     // ant_t
+#include <ant/isolate.h>     // js_glob
 #include <ant/internal.h>    // js_to_number
 #include <ant/reactor.h>
 #include <ant/runtime.h>     // ant_runtime_init
@@ -31,7 +31,6 @@
 
 struct nyble_engine {
     ant_t *js;
-    ant_value_t global; // globalThis, fetched through Ant so structs stay private
     volatile char stack_base; // Ant scans the C stack from this address
     char argv0[8];
     char *argv[2];
@@ -70,14 +69,6 @@ static char *nyble_js_quote(const char *s) {
     return out;
 }
 
-static ant_value_t nyble_global_object(nyble_engine *e) {
-    if (!e || !e->js) return Ant_Value_Undefined;
-    if (vtype(e->global) != kTypeObject) {
-        e->global = js_eval_bytecode_eval(e->js, "globalThis", sizeof("globalThis") - 1, false);
-    }
-    return e->global;
-}
-
 nyble_engine *nyble_engine_create(int argc, char **argv, size_t heap_bytes, int node_compat) {
     nyble_engine *e = (nyble_engine *)calloc(1, sizeof(*e));
     if (!e) return NULL;
@@ -105,7 +96,6 @@ nyble_engine *nyble_engine_create(int argc, char **argv, size_t heap_bytes, int 
         ant_runtime_init(e->js, argc, argv, NULL);
     }
     ant_bootstrap_modules(e->js);
-    e->global = nyble_global_object(e);
 
     /* Always expose Nyble.props for CLI -D compat. */
     {
@@ -115,7 +105,7 @@ nyble_engine *nyble_engine_create(int argc, char **argv, size_t heap_bytes, int 
 
     /* Private root table for the nyble_value_t handles. */
     e->roots = Ant_Object_Create(e->js);
-    js_set(e->js, e->global, "__nyble_sm_roots", e->roots);
+    js_set(e->js, js_glob(e->js), "__nyble_sm_roots", e->roots);
     e->next_root = 0;
     e->last_error = NULL;
 
@@ -341,7 +331,7 @@ int nyble_value_call(nyble_engine *e, nyble_value_t fn, nyble_value_t this_val,
         if (!argv) { nyble_set_error(e, "Out of memory"); return 0; }
         for (size_t i = 0; i < nargs; i++) argv[i] = nyble_root_get(e, args[i]);
     }
-    ant_value_t this_v = this_val > 0 ? nyble_root_get(e, this_val) : nyble_global_object(e);
+    ant_value_t this_v = this_val > 0 ? nyble_root_get(e, this_val) : js_glob(e->js);
     ant_value_t result = sv_call_value(e->js, nyble_root_get(e, fn), this_v, argv, (int)nargs);
     free(argv);
     if (Ant_Exception_Pending(e->js)) {

@@ -84,7 +84,6 @@ public:
     Context& operator=(const Context&) = delete;
 
     NyContext* raw() const noexcept { return cx_; }
-    void* isolate() const noexcept { return Ny_GetIsolate(cx_); }
     bool valid() const noexcept { return cx_ != nullptr; }
 
     RootedValue evaluate(const std::string& source) {

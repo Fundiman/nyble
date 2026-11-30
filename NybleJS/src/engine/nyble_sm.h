@@ -35,10 +35,6 @@ void Ny_DestroyRuntime(NyRuntime *rt);
 NyContext *Ny_NewContext(NyRuntime *rt, int argc, char **argv);
 void Ny_DestroyContext(NyContext *cx);
 
-/* Escape hatch for host bindings that must touch Ant directly (DOM, GPU).
- * Borrowed pointer: valid only while `cx` is alive. */
-void *Ny_GetIsolate(NyContext *cx);
-
 /* Value constructors return rooted values; release with Ny_FreeValue. */
 NyValue Ny_Undefined(NyContext *cx);
 NyValue Ny_Null(NyContext *cx);

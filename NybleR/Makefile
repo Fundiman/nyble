@@ -31,42 +31,9 @@ CMAKE ?= cmake
 MESON ?= meson
 NINJA ?= ninja
 CMAKE_GENERATOR ?= Ninja
-NYBLER_JOBS ?= 2
-
-# Zig-MinGW keeps the renderer and its static dependencies on the same GNU ABI
-# as the main Nyble browser host on Windows. Wrappers exist because CMake does
-# not accept a compiler driver plus arguments in CMAKE_<LANG>_COMPILER.
-USE_ZIG ?= 0
-ZIG ?= zig
-NYBLE_ZIG_WRAPPERS ?= $(abspath $(CURDIR)/../tools/zig)
-ifeq ($(USE_ZIG),1)
-export ZIG
-export NYBLE_ZIG_TARGET
-endif
-ifeq ($(USE_ZIG),1)
-ifeq ($(OS),Windows_NT)
-NYBLER_CC ?= $(NYBLE_ZIG_WRAPPERS)/zig-cc.cmd
-NYBLER_CXX ?= $(NYBLE_ZIG_WRAPPERS)/zig-cxx.cmd
-else
-NYBLER_CC ?= $(NYBLE_ZIG_WRAPPERS)/zig-cc
-NYBLER_CXX ?= $(NYBLE_ZIG_WRAPPERS)/zig-cxx
-endif
-else
 NYBLER_CC ?= clang
 NYBLER_CXX ?= clang++
-endif
-# Zig/MinGW CMake emits GNU-style archive names even on Windows; the
-# clang/MSVC path uses bare names with a .lib suffix.
-ifeq ($(OS),Windows_NT)
-ifeq ($(USE_ZIG),1)
-NYBLER_LIB_PREFIX ?= lib
-NYBLER_LIB_EXT ?= a
-else
-NYBLER_LIB_PREFIX ?=
-NYBLER_LIB_EXT ?= lib
-endif
-endif
-
+NYBLER_JOBS ?= 2
 ifneq ($(OS),Windows_NT)
 UNAME_S ?= $(shell uname -s)
 # Apple ld has no GNU --start-group/--end-group. Keep the static-library
@@ -93,26 +60,10 @@ ifeq ($(OS),Windows_NT)
 NYBLER_TARGET ?= x86_64-w64-mingw32
 NYBLER_MINGW_BIN ?= C:/ProgramData/mingw64/mingw64/bin
 NYBLER_MINGW_LIB ?= C:/ProgramData/mingw64/mingw64/lib
-ifeq ($(USE_ZIG),1)
-NYBLER_TARGET_FLAGS ?=
-else
 NYBLER_TARGET_FLAGS ?= --target=$(NYBLER_TARGET) -L$(NYBLER_MINGW_LIB) -fuse-ld=bfd
-endif
 NYBLER_PATH_ENV = PATH="$(NYBLER_MINGW_BIN):$(PREFIX)/bin:$$PATH"
-ifeq ($(USE_ZIG),1)
-GLSLANG_CC ?= $(NYBLER_CC)
-GLSLANG_CXX ?= $(NYBLER_CXX)
-# Zig's MinGW sysroot has Win10 SDK version macros but not the WinRT headers
-# Abseil's cctz tries to include. Lower NTDDI_VERSION so cctz takes its portable
-# time-zone path; clang already predefines _WIN32_WINNT, so do not redefine it.
-# Tint's Windows temp-file code also names MSVC CRT constants that live in
-# share.h/sys/stat.h, which it does not include; define the ABI-safe values.
-TINT_CXX_FLAGS ?= -DNTDDI_VERSION=0x06030000 -D_SH_DENYNO=0x40 -D_S_IREAD=0x0100 -D_S_IWRITE=0x0080
-else
 GLSLANG_CC ?= gcc
 GLSLANG_CXX ?= g++
-TINT_CXX_FLAGS ?=
-endif
 MESA_TARGET_FLAGS ?= $(if $(filter Windows_NT,$(OS)),-L$(NYBLER_MINGW_LIB) -fuse-ld=bfd,)
 MESON_ENV = CC="$(MESA_CC)" CXX="$(MESA_CXX)" \
 	CFLAGS="$(MESA_TARGET_FLAGS)" CXXFLAGS="$(MESA_TARGET_FLAGS)" \
@@ -150,13 +101,8 @@ GLSLANG_BUILD := $(CURDIR)/$(BUILD)/glslang
 TREX_BUILD := $(CURDIR)/$(BUILD)/trex
 ifeq ($(OS),Windows_NT)
 GLSLANG_VALIDATOR := $(GLSLANG_BUILD)/StandAlone/glslangValidator.exe
-ifeq ($(USE_ZIG),1)
-SPIRV_TOOLS_LIB := libSPIRV-Tools.a
-SPIRV_TOOLS_OPT_LIB := libSPIRV-Tools-opt.a
-else
 SPIRV_TOOLS_LIB := SPIRV-Tools.lib
 SPIRV_TOOLS_OPT_LIB := SPIRV-Tools-opt.lib
-endif
 else
 GLSLANG_VALIDATOR := $(GLSLANG_BUILD)/StandAlone/glslangValidator
 SPIRV_TOOLS_LIB := libSPIRV-Tools.a
@@ -231,22 +177,20 @@ TEXT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/text-smoke.obj
 CPP_API_SMOKE_OBJ := $(CURDIR)/$(BUILD)/cpp-api-smoke.obj
 OFFSCREEN_EXAMPLE_OBJ := $(CURDIR)/$(BUILD)/offscreen-clear-example.obj
 PAINT_RECT_EXAMPLE_OBJ := $(CURDIR)/$(BUILD)/paint-rect-example.obj
-LEXBOR_LIB ?= $(PREFIX)/lib/$(NYBLER_LIB_PREFIX)lexbor_static.$(NYBLER_LIB_EXT)
-NYBLER_LIB ?= $(NYBLER_BUILD)/$(NYBLER_LIB_PREFIX)nybler.$(NYBLER_LIB_EXT)
-NYBLER_TINT_LIBS = $(wildcard $(PREFIX)/lib/$(NYBLER_LIB_PREFIX)tint*.$(NYBLER_LIB_EXT))
-NYBLER_SPIRV_TOOLS_LIBS = $(wildcard $(PREFIX)/lib/libSPIRV-Tools*.a) $(wildcard $(PREFIX)/lib/SPIRV-Tools*.lib)
-NYBLER_ABSL_LIBS = $(wildcard $(PREFIX)/lib/$(NYBLER_LIB_PREFIX)absl*.$(NYBLER_LIB_EXT))
+LEXBOR_LIB ?= $(PREFIX)/lib/lexbor_static.lib
+NYBLER_LIB ?= $(NYBLER_BUILD)/nybler.lib
+NYBLER_TINT_LIBS = $(wildcard $(PREFIX)/lib/tint*.lib)
+NYBLER_SPIRV_TOOLS_LIBS = $(wildcard $(PREFIX)/lib/SPIRV-Tools*.lib)
+NYBLER_ABSL_LIBS = $(wildcard $(PREFIX)/lib/absl*.lib)
 # clang++ on Windows uses the MSVC ABI and lld-link by default, so GNU linker
 # flags such as -static-libstdc++ and --start-group are ignored there.
 NYBLER_CXX_LINK_FLAGS ?=
-# Only the clang/MSVC-ABI path needs these flags. Zig's MinGW target has no
-# MSVC runtime dependency, and adding these flags breaks the GNU link.
-NYBLER_CXX_RUNTIME_FLAGS ?= $(if $(and $(filter Windows_NT,$(OS)),$(filter-out 1,$(USE_ZIG))),-D_DLL -D_MT -Xclang --dependent-lib=msvcrt,)
+# The NybleR CMake build uses the MSVC dynamic CRT on Windows. Match it so the
+# header-only C++ smoke can link against text.cpp and the Tint C++ libraries.
+NYBLER_CXX_RUNTIME_FLAGS ?= $(if $(filter Windows_NT,$(OS)),-D_DLL -D_MT -Xclang --dependent-lib=msvcrt,)
 NYBLER_LINK_TINT = $(NYBLER_TINT_LIBS) $(NYBLER_SPIRV_TOOLS_LIBS) \
 	$(NYBLER_ABSL_LIBS) $(NYBLER_ABSL_LIBS)
-NYBLER_LINK_TREX = $(PREFIX)/lib/$(NYBLER_LIB_PREFIX)trex.$(NYBLER_LIB_EXT) \
-	$(PREFIX)/lib/$(NYBLER_LIB_PREFIX)freetype.$(NYBLER_LIB_EXT) \
-	$(PREFIX)/lib/$(NYBLER_LIB_PREFIX)harfbuzz.$(NYBLER_LIB_EXT)
+NYBLER_LINK_TREX = $(PREFIX)/lib/trex.lib $(PREFIX)/lib/freetype.lib $(PREFIX)/lib/harfbuzz.lib
 else
 DOM_SMOKE_OBJ := $(CURDIR)/$(BUILD)/dom-smoke.o
 LAYOUT_SMOKE_OBJ := $(CURDIR)/$(BUILD)/layout-smoke.o
@@ -323,7 +267,6 @@ $(TINT_STAMP): $(DEPOT_TOOLS)
 		-DCMAKE_C_COMPILER=$(NYBLER_CC) \
 		-DCMAKE_CXX_COMPILER=$(NYBLER_CXX) \
 		-DCMAKE_BUILD_TYPE=$(BUILD_TYPE) \
-		-DCMAKE_CXX_FLAGS="$(TINT_CXX_FLAGS)" \
 		-DCMAKE_INSTALL_PREFIX=$(PREFIX) \
 		-DTINT_BUILD_TESTS=OFF \
 		-DTINT_BUILD_CMD_TOOLS=ON \
@@ -669,7 +612,7 @@ help:
 	@echo "  check                 build library, run smokes, and run examples"
 	@echo "  clean                 remove local build outputs"
 	@echo "Variables: NYBLER_JOBS, NYBLER_CC, NYBLER_CXX, PREFIX, BUILD,"
-	@echo "           BUILD_TYPE, CMAKE_GENERATOR, MESA_ARGS, USE_ZIG, ZIG"
+	@echo "           BUILD_TYPE, CMAKE_GENERATOR, MESA_ARGS"
 
 clean:
 	$(CMAKE) -E remove_directory $(CURDIR)/$(BUILD)

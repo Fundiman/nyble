@@ -110,13 +110,8 @@ endif()
 if(TINT_ROOT)
   set(TINT_INCLUDE_DIR "${TINT_ROOT}/include/src/tint")
   if(WIN32)
-    # MSVC builds emit tint*.lib; Zig/MinGW emits GNU-style libtint*.a.
-    file(GLOB TINT_LIBRARIES
-      "${TINT_ROOT}/lib/tint*.lib"
-      "${TINT_ROOT}/lib/libtint*.a")
-    file(GLOB SPIRV_TOOLS_LIBRARIES
-      "${TINT_ROOT}/lib/SPIRV-Tools*.lib"
-      "${TINT_ROOT}/lib/libSPIRV-Tools*.a")
+    file(GLOB TINT_LIBRARIES "${TINT_ROOT}/lib/tint*.lib")
+    file(GLOB SPIRV_TOOLS_LIBRARIES "${TINT_ROOT}/lib/SPIRV-Tools*.lib")
   else()
     file(GLOB TINT_LIBRARIES "${TINT_ROOT}/lib/libtint*.a")
     file(GLOB SPIRV_TOOLS_LIBRARIES "${TINT_ROOT}/lib/libSPIRV-Tools*.a")
@@ -146,12 +141,8 @@ endif()
 if(TREX_ROOT)
   set(TREX_INCLUDE_DIR "${TREX_ROOT}/include/trex")
   if(WIN32)
-    # Accept both the MSVC and Zig/MinGW archive names.
-    file(GLOB TREX_LIBRARIES
-      "${TREX_ROOT}/lib/trex.lib" "${TREX_ROOT}/lib/freetype.lib"
-      "${TREX_ROOT}/lib/harfbuzz.lib"
-      "${TREX_ROOT}/lib/libtrex.a" "${TREX_ROOT}/lib/libfreetype.a"
-      "${TREX_ROOT}/lib/libharfbuzz.a")
+    file(GLOB TREX_LIBRARIES "${TREX_ROOT}/lib/trex.lib"
+      "${TREX_ROOT}/lib/freetype.lib" "${TREX_ROOT}/lib/harfbuzz.lib")
   else()
     file(GLOB TREX_LIBRARIES "${TREX_ROOT}/lib/libtrex.a"
       "${TREX_ROOT}/lib/libfreetype.a" "${TREX_ROOT}/lib/libharfbuzz.a")
@@ -198,8 +189,6 @@ set_target_properties(nybler PROPERTIES
 # paths. The Makefile installs these libraries into the same prefix.
 set(NYBLER_DEPENDENCY_NAMES)
 if(WIN32)
-  # Include both MSVC and Zig/MinGW archive names so generated metadata works
-  # with either toolchain.
   file(GLOB NYBLER_DEPENDENCY_PATHS
     "${CMAKE_INSTALL_PREFIX}/lib/*lexbor*.lib"
     "${CMAKE_INSTALL_PREFIX}/lib/tint*.lib"
@@ -207,14 +196,7 @@ if(WIN32)
     "${CMAKE_INSTALL_PREFIX}/lib/absl*.lib"
     "${CMAKE_INSTALL_PREFIX}/lib/trex*.lib"
     "${CMAKE_INSTALL_PREFIX}/lib/freetype*.lib"
-    "${CMAKE_INSTALL_PREFIX}/lib/harfbuzz*.lib"
-    "${CMAKE_INSTALL_PREFIX}/lib/lib*lexbor*.a"
-    "${CMAKE_INSTALL_PREFIX}/lib/libtint*.a"
-    "${CMAKE_INSTALL_PREFIX}/lib/libSPIRV-Tools*.a"
-    "${CMAKE_INSTALL_PREFIX}/lib/libabsl*.a"
-    "${CMAKE_INSTALL_PREFIX}/lib/libtrex*.a"
-    "${CMAKE_INSTALL_PREFIX}/lib/libfreetype*.a"
-    "${CMAKE_INSTALL_PREFIX}/lib/libharfbuzz*.a")
+    "${CMAKE_INSTALL_PREFIX}/lib/harfbuzz*.lib")
 else()
   file(GLOB NYBLER_DEPENDENCY_PATHS
     "${CMAKE_INSTALL_PREFIX}/lib/lib*lexbor*.a"

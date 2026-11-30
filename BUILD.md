@@ -1,33 +1,19 @@
 # Building Nyble (current, post-v0.7)
 
-The root `Makefile` builds both components in order and links the main browser binary. You can still build each component separately with `make -C NybleJS ...` and `make -C NybleR ...`.
+There is intentionally **no root `Makefile`**. Build NybleJS and NybleR separately.
 
 ## Terms
 
 | Term | What it means |
 |---|---|
-| `nyble` / `nyble.exe` | Main Nyble browser binary (`NybleJS/nyble`) |
 | `njs` / `njs.exe` | NybleJS CLI + REPL binary |
-| NybleJS | JavaScript engine front end, CLI, embedding API, and browser host (`NybleJS/`) |
+| NybleJS | JavaScript engine front end, CLI, and embedding API (`NybleJS/`) |
 | Ant / AntJS / `libant.a` | The C JavaScript engine that powers NybleJS v1; lives in `third_party/ant` (submodule) or a prepared dist in `tools/ant` |
 | NybleR | Native C/C++ renderer (`NybleR/`) |
 | `deps` | NybleR target that builds its vendored Lexbor/Tint/Mesa/Trex/etc. into `NybleR/build/local` |
 | `CMake` | Build/config generator used for NybleR and its local dependencies |
 | `Meson` + `Ninja` | Build system used to produce `libant.a` |
 | `pkg-config` | Small helper that supplies include/link flags for installed libraries |
-
-## Nyble — root build
-
-From the repository root:
-
-```bash
-make
-./NybleJS/nyble --script NybleJS/examples/browser_frame_loop.js --frames 3 --width 64 --height 64
-```
-
-On Windows use `.\NybleJS\nyble.exe`. The root build drives `make -C NybleR deps nybler` first, then links the main `nyble` binary through `make -C NybleJS nyble`. Windows uses Zig's MinGW target for the renderer and C++ dependencies (`USE_ZIG=1`) together with the Zig-built libant dist in `third_party/ant/build-embed-zig/libant`; there are no MSVC runtime flags. Mesa's generated C sources keep MinGW GCC (plain C ABI). The default `njs` CLI and embed examples are unchanged.
-
-Use `make smoke` for the browser frame-loop smoke and `make clean` to remove both component build trees.
 
 ## NybleJS — just test the existing binary
 
@@ -101,7 +87,7 @@ For consuming the installed SDK from another project, see `NybleR/docs/QUICKSTAR
 
 ## Common mistakes
 
-- Expecting `make` at the repo root to only build JavaScript: it now builds NybleR and links the main `nyble` browser binary.
+- Running plain `make` at the repo root: there is no root Makefile.
 - Expecting `njs` to be at `./njs`: it is now `NybleJS/njs.exe` on Windows, or `NybleJS/njs` on POSIX.
 - Expecting v0.7 behavior: v1 uses Ant, uses `console.log()` for output, and keeps Node compatibility on in the CLI by default.
 - Trying to link NybleR with a C linker only: the static library contains C++ dependencies; use a C++ linker (or enable `CXX` in CMake).

@@ -1,6 +1,0 @@
-#!/bin/sh
-: "${ZIG:=zig}"
-if [ -n "$NYBLE_ZIG_TARGET" ]; then
-  exec "$ZIG" c++ --target="$NYBLE_ZIG_TARGET" "$@"
-fi
-exec "$ZIG" c++ "$@"

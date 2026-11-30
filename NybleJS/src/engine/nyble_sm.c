@@ -46,10 +46,6 @@ void Ny_DestroyContext(NyContext *cx) {
     free(cx);
 }
 
-void *Ny_GetIsolate(NyContext *cx) {
-    return cx ? nyble_engine_isolate(cx->engine) : NULL;
-}
-
 NyValue Ny_Undefined(NyContext *cx) {
     return cx ? nyble_value_undefined(cx->engine) : NY_VALUE_INVALID;
 }
